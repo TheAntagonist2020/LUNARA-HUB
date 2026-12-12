@@ -1,7 +1,41 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, CornerUpLeft, ListPlus, Loader2, Send, Sparkles } from 'lucide-react';
 import { FilmJournalEntry, SocialPost, PlatformType } from '../types';
-import { PlatformIcon } from './PlatformIcon';
-import { Sparkles, Send, Copy, RefreshCw, CheckCircle2, Film, Star, AlertCircle, Wand2, Lightbulb, Zap } from 'lucide-react';
+import { formatClock, useHub, useSampleData } from '../data/hub';
+import { hasRating, isSampleId, sitePostTypeLabel } from '../data/sample';
+import { PlatformIcon, platformLabel } from './PlatformIcon';
+import { Button, Chip, EmptyState, Field, Panel, SampleTag, ScreenTitle, Stamp, StatusLine, Tabs } from './ui';
+import { Switch } from './ui/Switch';
+import { copyCounter, copyLength, copyText, filmTitleOf } from './planner/parts';
+import { DraftBoard } from './copilot/DraftBoard';
+import {
+  DRAFT_PLATFORMS,
+  FactRow,
+  POLISH_VERSIONS,
+  ProviderNote,
+  TONES,
+  VARIANT_KEY,
+  VARIANT_NAME,
+  boardQuietButton,
+  isModel,
+  providerName,
+  scoreText,
+} from './copilot/parts';
+import type { PolishKey } from './copilot/parts';
+
+// The Copilot: social copy from a journal entry, and a polish for a line
+// the owner wrote.
+//
+//   title card   what the Copilot does, and the provider that writes
+//   Draft posts  the brief on the left, the drafts on the letter board
+//   Polish       a rough line on the left, three versions on the board
+//
+// Honest rules of this screen. The provider that answered is named. A
+// template answer says it is a template. A failed request shows the error:
+// the browser never writes a stand-in result. A score or a link is sent
+// only when the owner gave one. A model's reach score is shown as the
+// model's estimate, and never for template copy. Nothing is posted from
+// here: a draft goes to the Planner queue in this browser, or to Typefully.
 
 interface AICopilotStudioProps {
   journalEntries: FilmJournalEntry[];
@@ -9,97 +43,116 @@ interface AICopilotStudioProps {
   onAddPostToQueue: (post: Omit<SocialPost, 'id'>) => void;
 }
 
-export const AICopilotStudio: React.FC<AICopilotStudioProps> = ({
-  journalEntries,
-  selectedJournalEntry,
-  onAddPostToQueue,
-}) => {
-  const [activeSubTab, setActiveSubTab] = useState<'generator' | 'polisher'>('generator');
+type SubTab = 'generator' | 'polisher';
+type CopyState = 'copied' | 'failed';
 
-  // Form State
+// What the drafts on the board were written for. Kept from the moment of
+// the request, so a later change in the form does not relabel them.
+interface DraftsFor {
+  title: string;
+  articleUrl: string;
+  sample: boolean;
+}
+
+// The label of a journal entry in the list: its kind, its title, and the
+// director and score only when the entry has them.
+function entryLabel(entry: FilmJournalEntry): string {
+  const kind = isSampleId(entry.id) ? 'Sample' : sitePostTypeLabel(entry);
+  return [kind, entry.title, entry.director || null, hasRating(entry) ? `${entry.rating}/5` : null].filter(Boolean).join(' · ');
+}
+
+const groupLabel = 't-label text-muted mb-1.5';
+const copyWord = (state: CopyState | undefined) =>
+  state === 'copied' ? 'Copied' : state === 'failed' ? 'Not copied. Select the text and copy it by hand.' : '';
+
+export function AICopilotStudio({ journalEntries, selectedJournalEntry, onAddPostToQueue }: AICopilotStudioProps) {
+  // Integration state comes from the shell: one GET /api/health for every screen.
+  const { health, healthError, copilotDraft, clearCopilotDraft } = useHub();
+  const sample = useSampleData();
+  const typefullyConnected: boolean | null = health ? Boolean(health.integrations?.typefullyKey) : null;
+  const providerOrder = health?.aiProviderOrder ?? [];
+
+  const [activeSubTab, setActiveSubTab] = useState<SubTab>('generator');
+
+  // ── The brief. A score and a link start empty: none is invented. ───────
+  const [entryId, setEntryId] = useState<string>(selectedJournalEntry?.id || '');
   const [filmTitle, setFilmTitle] = useState(selectedJournalEntry?.title || '');
   const [director, setDirector] = useState(selectedJournalEntry?.director || '');
-  const [rating, setRating] = useState<number>(selectedJournalEntry?.rating || 4.5);
+  const [ratingText, setRatingText] = useState(scoreText(selectedJournalEntry?.rating));
   const [journalNotes, setJournalNotes] = useState(selectedJournalEntry?.reviewText || '');
-  const [articleUrl, setArticleUrl] = useState(selectedJournalEntry?.articleUrl || 'https://lunarafilm.com/reviews/latest');
+  const [articleUrl, setArticleUrl] = useState(selectedJournalEntry?.articleUrl || '');
   const [tone, setTone] = useState<string>('Cinephile Editorial');
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformType[]>(['twitter', 'instagram', 'letterboxd', 'tiktok']);
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [scoreError, setScoreError] = useState<string | null>(null);
 
-  // Loading & Results State
+  // ── The drafts ─────────────────────────────────────────────────────────
   const [isLoading, setIsLoading] = useState(false);
   const [aiResult, setAiResult] = useState<any | null>(null);
   const [aiProvider, setAiProvider] = useState<string | null>(null);
+  const [draftsFor, setDraftsFor] = useState<DraftsFor | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [addedPostsMap, setAddedPostsMap] = useState<Record<string, boolean>>({});
-  const [typefullySentMap, setTypefullySentMap] = useState<Record<string, boolean>>({});
+  const [activePlatform, setActivePlatform] = useState<PlatformType>('twitter');
+  // The owner's edits on the board, by platform.
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  // Planned time of the queued post, by platform.
+  const [addedPostsMap, setAddedPostsMap] = useState<Record<string, string>>({});
+  // How a draft went to Typefully, by platform.
+  const [typefullySentMap, setTypefullySentMap] = useState<Record<string, 'draft' | 'slot'>>({});
+  const [typefullySending, setTypefullySending] = useState<string | null>(null);
   const [typefullyError, setTypefullyError] = useState<string | null>(null);
-  const [typefullyConnected, setTypefullyConnected] = useState<boolean | null>(null);
   const [typefullyAutoSchedule, setTypefullyAutoSchedule] = useState(false);
+  const [copied, setCopied] = useState<Record<string, CopyState>>({});
 
-  // Check which integrations the local server actually has configured
-  React.useEffect(() => {
-    fetch('/api/health')
-      .then((res) => res.json())
-      .then((data) => setTypefullyConnected(Boolean(data?.integrations?.typefullyKey)))
-      .catch(() => setTypefullyConnected(null));
-  }, []);
-
-  const handlePushToTypefully = async (platform: PlatformType, content: string) => {
-    setTypefullyError(null);
-    try {
-      const res = await fetch('/api/typefully/draft', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, scheduleToNextSlot: typefullyAutoSchedule }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Typefully dispatch failed');
-      }
-      setTypefullySentMap((prev) => ({ ...prev, [platform]: true }));
-    } catch (err: any) {
-      setTypefullyError(err.message || 'Typefully dispatch failed');
-    }
-  };
-
-  const renderTypefullyButton = (platform: PlatformType, content: string) => (
-    <button
-      onClick={() => handlePushToTypefully(platform, content)}
-      disabled={typefullySentMap[platform]}
-      title={
-        typefullyConnected === false
-          ? 'Typefully key not configured — see the banner above'
-          : 'Send this copy to your Typefully drafts'
-      }
-      className={`flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
-        typefullySentMap[platform]
-          ? 'bg-sky-950 text-sky-400 border border-sky-500/50'
-          : 'bg-sky-500 hover:bg-sky-400 text-black font-mono uppercase text-[10px]'
-      }`}
-    >
-      {typefullySentMap[platform] ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-      {typefullySentMap[platform] ? 'Sent to Typefully' : '⚡ Typefully'}
-    </button>
-  );
-
-  // Polisher Tool State
+  // ── The polish ─────────────────────────────────────────────────────────
   const [polishDraft, setPolishDraft] = useState('');
   const [polishPlatform, setPolishPlatform] = useState<PlatformType>('twitter');
   const [polishResult, setPolishResult] = useState<{ concise?: string; editorial?: string; provocative?: string } | null>(null);
+  const [polishProvider, setPolishProvider] = useState<string | null>(null);
+  const [polishError, setPolishError] = useState<string | null>(null);
   const [isPolishing, setIsPolishing] = useState(false);
+  const [polishVersion, setPolishVersion] = useState<PolishKey>('concise');
+  const [polishEdits, setPolishEdits] = useState<Record<string, string>>({});
+  // Set when the Planner handed a post over. The title is empty for a post with no film.
+  const [handoff, setHandoff] = useState<{ title: string } | null>(null);
 
-  // When selectedJournalEntry changes from parent
-  React.useEffect(() => {
-    if (selectedJournalEntry) {
-      setFilmTitle(selectedJournalEntry.title);
-      setDirector(selectedJournalEntry.director);
-      setRating(selectedJournalEntry.rating);
-      setJournalNotes(selectedJournalEntry.reviewText);
-      if (selectedJournalEntry.articleUrl) {
-        setArticleUrl(selectedJournalEntry.articleUrl);
-      }
-    }
+  const resultRef = useRef<HTMLDivElement>(null);
+
+  const loadEntry = (entry: FilmJournalEntry) => {
+    setEntryId(entry.id);
+    setFilmTitle(entry.title);
+    setDirector(entry.director || '');
+    setRatingText(scoreText(entry.rating));
+    setJournalNotes(entry.reviewText || '');
+    // The link of this entry, or none. Never the link of the entry before.
+    setArticleUrl(entry.articleUrl || '');
+    setTitleError(null);
+    setScoreError(null);
+  };
+
+  // An entry sent from the Journal or the Desk.
+  useEffect(() => {
+    if (selectedJournalEntry) loadEntry(selectedJournalEntry);
   }, [selectedJournalEntry]);
+
+  // A post sent from the Planner's polish control. Load it once, then clear it.
+  useEffect(() => {
+    if (!copilotDraft) return;
+    setPolishDraft(copilotDraft.text || '');
+    if (copilotDraft.platform) setPolishPlatform(copilotDraft.platform);
+    setPolishResult(null);
+    setPolishError(null);
+    setHandoff({ title: filmTitleOf({ filmTitle: copilotDraft.filmTitle }) });
+    setActiveSubTab('polisher');
+    clearCopilotDraft();
+  }, [copilotDraft]);
+
+  // On a narrow screen the board is under the form. Bring it into view.
+  const showBoard = () => {
+    if (window.matchMedia?.('(min-width: 1024px)').matches) return;
+    const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.setTimeout(() => resultRef.current?.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' }), 60);
+  };
 
   const togglePlatform = (p: PlatformType) => {
     if (selectedPlatforms.includes(p)) {
@@ -111,16 +164,32 @@ export const AICopilotStudio: React.FC<AICopilotStudioProps> = ({
     }
   };
 
-  const handleGenerateSocial = async () => {
-    if (!filmTitle) {
-      setErrorMsg('Please enter a film title or select a movie from your journal.');
+  const handleGenerateSocial = async (event?: any) => {
+    event?.preventDefault?.();
+    if (isLoading) return;
+
+    if (!filmTitle.trim()) {
+      setTitleError('Give a film title, or pick an entry from the journal.');
       return;
+    }
+    // No score typed means no score sent. The server then writes none.
+    let rating: number | null = null;
+    if (ratingText.trim() !== '') {
+      const typed = Number(ratingText);
+      if (!Number.isFinite(typed) || typed < 0.5 || typed > 5) {
+        setScoreError('Use 0.5 to 5, or leave it empty.');
+        return;
+      }
+      rating = typed;
     }
 
     setIsLoading(true);
     setErrorMsg(null);
     setAiResult(null);
     setAiProvider(null);
+    setTypefullyError(null);
+    setDraftsFor({ title: filmTitle.trim(), articleUrl: articleUrl.trim(), sample: Boolean(entryId) && isSampleId(entryId) });
+    showBoard();
 
     try {
       const res = await fetch('/api/ai/generate-social', {
@@ -133,7 +202,7 @@ export const AICopilotStudio: React.FC<AICopilotStudioProps> = ({
           journalNotes,
           targetPlatforms: selectedPlatforms,
           tone,
-          articleUrl,
+          articleUrl: articleUrl.trim(),
         }),
       });
 
@@ -141,48 +210,77 @@ export const AICopilotStudio: React.FC<AICopilotStudioProps> = ({
       if (!res.ok || data.error) {
         throw new Error(data.error || 'Failed to generate social copy');
       }
+      if (!data.data) throw new Error('The server answered with no copy.');
 
+      // New drafts start clean: no edits, nothing queued, nothing sent.
+      setEdits({});
+      setAddedPostsMap({});
+      setTypefullySentMap({});
+      setCopied({});
       setAiResult(data.data);
       setAiProvider(data.provider || null);
     } catch (err: any) {
+      // Show the error. The browser does not write a stand-in result.
       console.error('AI social copy error:', err);
-      setAiProvider('offline template');
-      // Smart Fallback generation if Gemini API key isn't provided yet
-      const fallbackResult = {
-        twitterCopy: `${filmTitle} (${director || 'Cinema'}) is an absolute triumph. LUNARA FILM breakdown: ${journalNotes.slice(0, 100)}...\n\nRead our full essay: ${articleUrl}`,
-        instagramCaption: `🎬 LUNARA FILM REVIEW: ${filmTitle.toUpperCase()}\n\n${journalNotes}\n\nRating: ${rating}/5 Stars ★★★★★\n\nLink in bio for our deep dive!`,
-        letterboxdReview: `★★★★★ - "${journalNotes.slice(0, 180)}..." - LUNARA FILM Review.`,
-        tikTokScript: `Hook: "3 reasons why ${filmTitle} will change cinema in 2026."\nOn-screen text: LUNARA FILM Review\nAudio: Atmospheric Cinematic Bass`,
-        hashtags: ['#LunaraFilm', '#MovieReview', '#Cinephile', `#${filmTitle.replace(/\s+/g, '')}`],
-        engagementScore: 92,
-        engagementAdvice: 'Post at 6:00 PM EST for peak cinephile engagement on X and Instagram.',
-      };
-      setAiResult(fallbackResult);
+      setErrorMsg(err?.message || 'The copy did not come back.');
     } finally {
       setIsLoading(false);
     }
   };
 
   const handlePushToQueue = (platform: PlatformType, content: string) => {
+    const plannedFor = new Date(Date.now() + 3600000 * 2).toISOString();
     onAddPostToQueue({
-      filmTitle,
+      filmTitle: draftsFor?.title || filmTitle,
       platform,
       content,
-      scheduledTime: new Date(Date.now() + 3600000 * 2).toISOString(),
+      scheduledTime: plannedFor,
       status: 'queued',
       engagementStats: { likes: 0, shares: 0, comments: 0, clicks: 0, reach: 0 },
       hashtags: aiResult?.hashtags || ['#LunaraFilm'],
-      aiGenerated: true,
-      articleUrl,
+      // Template copy is not AI copy.
+      aiGenerated: isModel(aiProvider),
+      articleUrl: draftsFor ? draftsFor.articleUrl : articleUrl,
     });
 
-    setAddedPostsMap({ ...addedPostsMap, [platform]: true });
+    setAddedPostsMap({ ...addedPostsMap, [platform]: plannedFor });
   };
 
-  const handlePolishDraft = async () => {
-    if (!polishDraft) return;
+  const handlePushToTypefully = async (platform: PlatformType, content: string) => {
+    setTypefullyError(null);
+    setTypefullySending(platform);
+    const toSlot = typefullyAutoSchedule;
+    try {
+      const res = await fetch('/api/typefully/draft', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, scheduleToNextSlot: toSlot }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Typefully dispatch failed');
+      }
+      setTypefullySentMap((prev: Record<string, 'draft' | 'slot'>) => ({ ...prev, [platform]: toSlot ? 'slot' : 'draft' }));
+    } catch (err: any) {
+      setTypefullyError(err?.message || 'Typefully dispatch failed');
+    } finally {
+      setTypefullySending(null);
+    }
+  };
+
+  const handleCopy = async (key: string, text: string) => {
+    const done = await copyText(text);
+    setCopied((prev: Record<string, CopyState>) => ({ ...prev, [key]: done ? 'copied' : 'failed' }));
+  };
+
+  const handlePolishDraft = async (event?: any) => {
+    event?.preventDefault?.();
+    if (!polishDraft.trim() || isPolishing) return;
     setIsPolishing(true);
     setPolishResult(null);
+    setPolishProvider(null);
+    setPolishError(null);
+    showBoard();
 
     try {
       const res = await fetch('/api/ai/polish-copy', {
@@ -191,547 +289,576 @@ export const AICopilotStudio: React.FC<AICopilotStudioProps> = ({
         body: JSON.stringify({ draftText: polishDraft, platform: polishPlatform }),
       });
       const data = await res.json();
-      if (data.data) {
-        setPolishResult(data.data);
+      if (!res.ok || data.error || !data.data) {
+        throw new Error(data.error || 'The server answered with no copy.');
       }
-    } catch (err) {
-      setPolishResult({
-        concise: polishDraft.slice(0, 140),
-        editorial: `LUNARA ANALYSIS: ${polishDraft}`,
-        provocative: `HOT TAKE: ${polishDraft} Do you agree?`,
-      });
+      setPolishEdits({});
+      setCopied({});
+      setPolishVersion('concise');
+      setPolishResult(data.data);
+      setPolishProvider(data.provider || null);
+    } catch (err: any) {
+      // Show the error. The browser does not write a stand-in result.
+      setPolishError(err?.message || 'The polish did not come back.');
     } finally {
       setIsPolishing(false);
     }
   };
 
+  // ── The provider that writes, said plainly ─────────────────────────────
+  const firstProvider = providerOrder[0] ?? null;
+  const fallback = providerOrder.slice(1).map((p) => (p === 'template' ? 'the templates' : providerName(p)));
+  const geminiProblem = health?.integrations?.geminiKeyProblem || null;
+  let providerLine: React.ReactNode;
+  if (!health) {
+    providerLine = healthError ? (
+      <StatusLine tone="error" word="No answer" detail="The Hub server does not answer. A draft cannot be written." />
+    ) : (
+      <StatusLine tone="busy" word="Checking" detail="Asking the Hub server which provider writes." />
+    );
+  } else if (isModel(firstProvider)) {
+    providerLine = (
+      <StatusLine
+        tone="ok"
+        word={providerName(firstProvider)}
+        detail={`writes the copy.${fallback.length ? ` If it fails: ${fallback.join(', then ')}.` : ''}`}
+      />
+    );
+  } else {
+    providerLine = <StatusLine tone="warn" word="Templates only" detail="No model is connected. The copy comes from fixed templates." />;
+  }
+
+  // ── The drafts on the board ────────────────────────────────────────────
+  // A platform shows when it is chosen in the brief and the answer has copy for it.
+  const available: PlatformType[] = aiResult
+    ? DRAFT_PLATFORMS.filter((p) => selectedPlatforms.includes(p) && typeof aiResult[VARIANT_KEY[p]] === 'string' && aiResult[VARIANT_KEY[p]])
+    : [];
+  const active: PlatformType | null = available.includes(activePlatform) ? activePlatform : (available[0] ?? null);
+  const activeText: string = active ? (edits[active] ?? aiResult[VARIANT_KEY[active]]) : '';
+  const activeLength = active ? copyLength(active, activeText) : null;
+  const tags: string[] = Array.isArray(aiResult?.hashtags) ? aiResult.hashtags : [];
+  // A model's own guess. The templates send null, and null shows nothing.
+  const estimate: number | null =
+    aiResult && isModel(aiProvider) && typeof aiResult.engagementScore === 'number' && Number.isFinite(aiResult.engagementScore)
+      ? aiResult.engagementScore
+      : null;
+  const advice: string | null =
+    aiResult && isModel(aiProvider) && typeof aiResult.engagementAdvice === 'string' && aiResult.engagementAdvice.trim() ? aiResult.engagementAdvice.trim() : null;
+  const addedAt = active ? addedPostsMap[active] : undefined;
+  const sentAs = active ? typefullySentMap[active] : undefined;
+  const typefullyOff = typefullyConnected === false;
+
+  // ── The versions on the board ──────────────────────────────────────────
+  const versions = POLISH_VERSIONS.filter((v) => typeof polishResult?.[v.id] === 'string' && polishResult[v.id]);
+  const version: PolishKey | null = versions.some((v) => v.id === polishVersion) ? polishVersion : (versions[0]?.id ?? null);
+  const versionText: string = version ? (polishEdits[version] ?? polishResult?.[version] ?? '') : '';
+  // The four platforms of the list, and the platform of a Planner post when it is another one.
+  const polishPlatforms: PlatformType[] = DRAFT_PLATFORMS.includes(polishPlatform) ? DRAFT_PLATFORMS : [...DRAFT_PLATFORMS, polishPlatform];
+
+  const realEntries = journalEntries.filter((j) => !isSampleId(j.id)).length;
+
   return (
-    <div className="space-y-6 animate-fadeIn">
-      
-      {/* Studio Banner */}
-      <div className="bg-gradient-to-r from-purple-950/40 via-zinc-900 to-amber-950/40 p-6 rounded-2xl border border-amber-500/30 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <Sparkles className="w-5 h-5 text-amber-400 animate-spin" style={{ animationDuration: '6s' }} />
-            <span className="text-xs font-mono uppercase tracking-wider text-amber-400">
-              POWERED BY CLAUDE + GEMINI
-            </span>
+    <div className="animate-rise">
+      <ScreenTitle
+        rule={false}
+        label="Copilot · social copy"
+        title="The Copilot"
+        em="drafts only"
+        meta={
+          <div className="space-y-1">
+            {providerLine}
+            {geminiProblem && <StatusLine tone="warn" word="Gemini key" detail={geminiProblem} />}
           </div>
-          <h2 className="font-serif text-2xl md:text-3xl font-bold text-zinc-100">
-            LUNARA Social Copilot Studio
-          </h2>
-          <p className="text-xs text-zinc-400 mt-1">
-            Generate tailored social media copy variants, hashtags, and viral hooks directly from your movie journal entries.
-          </p>
-        </div>
+        }
+        lede="Social copy for a journal entry, or a polish for your line. Nothing is posted from here."
+      />
 
-        {/* Sub-tab Switcher */}
-        <div className="flex items-center p-1 bg-zinc-950 rounded-xl border border-zinc-800 self-start md:self-auto">
-          <button
-            onClick={() => setActiveSubTab('generator')}
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
-              activeSubTab === 'generator'
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Wand2 className="w-3.5 h-3.5" /> Campaign Generator
-          </button>
-          <button
-            onClick={() => setActiveSubTab('polisher')}
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
-              activeSubTab === 'polisher'
-                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5 text-purple-400" /> Copy Polisher
-          </button>
-        </div>
-      </div>
-
-      {/* Typefully Connection Status */}
-      {typefullyConnected === false && (
-        <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 space-y-1.5">
-          <p className="font-bold flex items-center gap-2">
-            <Send className="w-4 h-4 shrink-0" />
-            Typefully is not connected yet — one step to fix:
-          </p>
-          <p className="text-amber-200/90 leading-relaxed pl-6">
-            Open <strong>typefully.com → Settings → API</strong>, create an API key (v2 — keys made before v2 no longer work), then add{' '}
-            <code className="bg-zinc-950/80 px-1.5 py-0.5 rounded font-mono">TYPEFULLY_API_KEY=tf_...</code> to the{' '}
-            <code className="bg-zinc-950/80 px-1.5 py-0.5 rounded font-mono">.env</code> file in your LUNARA-HUB folder
-            and restart the app. The ⚡ Typefully buttons below will then send copy straight into your drafts.
-          </p>
-        </div>
-      )}
-      {typefullyConnected === true && (
-        <div className="flex items-center justify-between p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-xs">
-          <span className="flex items-center gap-2 text-sky-300 font-semibold">
-            <CheckCircle2 className="w-4 h-4" /> Typefully connected — dispatches go to your drafts
-          </span>
-          <label className="flex items-center gap-2 text-sky-200/90 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={typefullyAutoSchedule}
-              onChange={(e) => setTypefullyAutoSchedule(e.target.checked)}
-              className="rounded border-sky-700 bg-zinc-950 text-sky-400 focus:ring-0"
-            />
-            <span>Auto-schedule into next free queue slot</span>
-          </label>
-        </div>
-      )}
+      <Tabs
+        className="mt-5"
+        ariaLabel="Copilot views"
+        idBase="copilot-view"
+        value={activeSubTab}
+        onChange={(id: SubTab) => setActiveSubTab(id)}
+        items={[
+          { id: 'generator', label: 'Draft posts' },
+          { id: 'polisher', label: 'Polish a line' },
+        ]}
+      />
 
       {activeSubTab === 'generator' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          
-          {/* Left Side: Generator Configuration Form (5 Cols) */}
-          <div className="lg:col-span-5 bg-zinc-900/90 rounded-2xl p-6 border border-zinc-800 space-y-5">
-            
-            {/* Quick Journal Selector */}
-            <div>
-              <label className="block text-xs font-mono uppercase text-zinc-400 mb-2">
-                1. Select Movie from LUNARA Journal
-              </label>
-              <select
-                onChange={(e) => {
+        <div role="tabpanel" aria-labelledby="copilot-view-generator" className="mt-5 grid gap-x-8 gap-y-section lg:grid-cols-12">
+          {/* The brief */}
+          <Panel rule="none" className="lg:col-span-5" label="The brief" title="What to write about">
+            <form noValidate onSubmit={handleGenerateSocial} className="space-y-3.5">
+              <Field
+                as="select"
+                dense
+                label="From the journal"
+                value={entryId}
+                onChange={(e: any) => {
                   const found = journalEntries.find((j) => j.id === e.target.value);
-                  if (found) {
-                    setFilmTitle(found.title);
-                    setDirector(found.director);
-                    setRating(found.rating);
-                    setJournalNotes(found.reviewText);
-                    if (found.articleUrl) setArticleUrl(found.articleUrl);
-                  }
+                  if (found) loadEntry(found);
+                  else setEntryId('');
                 }}
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-amber-500/50"
+                hint={
+                  sample.journal
+                    ? 'Sample entries are bundled examples, not posts from your site.'
+                    : realEntries === 0
+                      ? 'No entries yet. Type the details below.'
+                      : undefined
+                }
               >
-                <option value="">-- Choose or type custom details below --</option>
+                <option value="">Type the details yourself</option>
                 {journalEntries.map((j) => (
                   <option key={j.id} value={j.id}>
-                    {j.title} ({j.director}) ★ {j.rating}
+                    {entryLabel(j)}
                   </option>
                 ))}
-              </select>
-            </div>
+              </Field>
 
-            {/* Title & Director Inputs */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Film Title *</label>
-                <input
-                  type="text"
+              <div className="grid grid-cols-[7.5rem_minmax(0,1fr)] sm:grid-cols-2 gap-x-3 gap-y-3.5">
+                <Field
+                  dense
+                  required
+                  className="col-span-2 sm:col-span-1"
+                  label="Film title"
                   value={filmTitle}
-                  onChange={(e) => setFilmTitle(e.target.value)}
-                  placeholder="e.g. Dune: Part Two"
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-amber-500/50"
+                  onChange={(e: any) => {
+                    setFilmTitle(e.target.value);
+                    if (titleError) setTitleError(null);
+                  }}
+                  error={titleError}
+                  autoComplete="off"
                 />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Director</label>
-                <input
-                  type="text"
-                  value={director}
-                  onChange={(e) => setDirector(e.target.value)}
-                  placeholder="e.g. Denis Villeneuve"
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-amber-500/50"
-                />
-              </div>
-            </div>
-
-            {/* Rating & Article Link */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Star Rating (0.5 to 5)</label>
-                <input
+                <Field dense className="col-span-2 sm:col-span-1" label="Director" value={director} onChange={(e: any) => setDirector(e.target.value)} autoComplete="off" />
+                <Field
+                  dense
+                  label="Score, out of 5"
                   type="number"
+                  inputMode="decimal"
                   step="0.5"
                   min="0.5"
                   max="5"
-                  value={rating}
-                  onChange={(e) => setRating(parseFloat(e.target.value))}
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-amber-500/50"
+                  placeholder="No score"
+                  value={ratingText}
+                  onChange={(e: any) => {
+                    setRatingText(e.target.value);
+                    if (scoreError) setScoreError(null);
+                  }}
+                  error={scoreError}
                 />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Lunara Article Link</label>
-                <input
-                  type="text"
+                <Field
+                  dense
+                  label="Link to the piece"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="No link"
                   value={articleUrl}
-                  onChange={(e) => setArticleUrl(e.target.value)}
-                  placeholder="https://lunarafilm.com/reviews/..."
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-amber-500/50"
+                  onChange={(e: any) => setArticleUrl(e.target.value)}
                 />
               </div>
-            </div>
 
-            {/* Journal Review Notes */}
-            <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">Review Notes / Key Takeaways</label>
-              <textarea
+              <Field
+                as="textarea"
+                label="Notes"
                 rows={3}
+                placeholder="What you thought of it. The copy is built from this."
                 value={journalNotes}
-                onChange={(e) => setJournalNotes(e.target.value)}
-                placeholder="Enter your film critique, sound design notes, or favorite visual themes..."
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-xs text-zinc-200 focus:outline-none focus:border-amber-500/50 font-serif"
+                onChange={(e: any) => setJournalNotes(e.target.value)}
               />
-            </div>
 
-            {/* Tone Strategy */}
-            <div>
-              <label className="block text-xs font-mono uppercase text-zinc-400 mb-2">
-                2. Select Tone Strategy
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  'Cinephile Editorial',
-                  'Hot Take / Viral',
-                  'Festival Buzz',
-                  'Box Office Breakdown',
-                ].map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setTone(t)}
-                    className={`px-3 py-2 rounded-xl text-xs text-left border transition-all ${
-                      tone === t
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold'
-                        : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Target Platforms */}
-            <div>
-              <label className="block text-xs font-mono uppercase text-zinc-400 mb-2">
-                3. Target Platforms
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {(['twitter', 'instagram', 'letterboxd', 'tiktok'] as PlatformType[]).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => togglePlatform(p)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
-                      selectedPlatforms.includes(p)
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : 'bg-zinc-950 text-zinc-500 border-zinc-800'
-                    }`}
-                  >
-                    <PlatformIcon platform={p} />
-                    <span className="capitalize">{p}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {errorMsg && (
-              <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{errorMsg}</span>
-              </div>
-            )}
-
-            <button
-              onClick={handleGenerateSocial}
-              disabled={isLoading}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 via-amber-500 to-purple-600 hover:from-amber-400 hover:to-purple-500 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all"
-            >
-              {isLoading ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin text-zinc-950" />
-                  Generating LUNARA Social Campaign...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4 text-zinc-950" />
-                  Generate Multi-Platform Campaign
-                </>
-              )}
-            </button>
-
-          </div>
-
-          {/* Right Side: Generated Results Studio (7 Cols) */}
-          <div className="lg:col-span-7 space-y-4">
-            
-            {!aiResult && !isLoading && (
-              <div className="bg-zinc-900/90 rounded-2xl p-10 border border-zinc-800 text-center space-y-4">
-                <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-400">
-                  <Wand2 className="w-8 h-8" />
+              <div>
+                <p id="copilot-tone" className={groupLabel}>
+                  Tone
+                </p>
+                <div role="radiogroup" aria-labelledby="copilot-tone" className="flex flex-wrap gap-2">
+                  {TONES.map((t) => (
+                    <Chip key={t.value} size="sm" role="radio" aria-pressed={undefined} aria-checked={tone === t.value} selected={tone === t.value} onClick={() => setTone(t.value)}>
+                      {t.label}
+                    </Chip>
+                  ))}
                 </div>
+              </div>
+
+              <div>
+                <p id="copilot-platforms" className={groupLabel}>
+                  Platforms
+                </p>
+                <div role="group" aria-labelledby="copilot-platforms" className="flex flex-wrap gap-2">
+                  {DRAFT_PLATFORMS.map((p) => {
+                    const on = selectedPlatforms.includes(p);
+                    return (
+                      <Chip
+                        key={p}
+                        size="sm"
+                        selected={on}
+                        icon={<PlatformIcon platform={p} className="w-3.5 h-3.5" mono={on} />}
+                        title={on && selectedPlatforms.length === 1 ? 'One platform must stay on.' : undefined}
+                        onClick={() => togglePlatform(p)}
+                      >
+                        {platformLabel(p)}
+                      </Chip>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <Button
+                variant="gold"
+                type="submit"
+                className="w-full sm:w-auto"
+                loading={isLoading}
+                loadingLabel="Drafting"
+                icon={<Sparkles aria-hidden className="w-4 h-4" />}
+              >
+                Draft the posts
+              </Button>
+            </form>
+          </Panel>
+
+          {/* The drafts */}
+          <div ref={resultRef} className="min-w-0 lg:col-span-7 lg:border-l lg:border-rule lg:pl-8 scroll-mt-[calc(var(--hub-chrome)+1rem)]">
+            <Panel
+              rule="none"
+              label="The drafts"
+              title={aiResult && draftsFor ? draftsFor.title : 'On the board'}
+              actions={aiResult && draftsFor?.sample ? <SampleTag /> : undefined}
+            >
+              {!aiResult && !isLoading && !errorMsg && (
+                <EmptyState label="No drafts yet" title="The board is clear.">
+                  <p>Pick a journal entry or type a title, then draft the posts. One draft comes back for each platform you chose.</p>
+                  <p>You can edit a draft on the board before it goes to the Planner queue or to Typefully.</p>
+                </EmptyState>
+              )}
+
+              {isLoading && (
+                <StatusLine
+                  tone="busy"
+                  word="Drafting"
+                  detail={`${selectedPlatforms.length} ${selectedPlatforms.length === 1 ? 'draft' : 'drafts'} for ${draftsFor?.title || 'the film'}.`}
+                  live
+                />
+              )}
+
+              {errorMsg && !isLoading && (
+                <EmptyState
+                  tone="error"
+                  label="Not drafted"
+                  title="The copy did not come back."
+                  action={
+                    <Button size="sm" onClick={() => handleGenerateSocial()}>
+                      Try again
+                    </Button>
+                  }
+                >
+                  <p>{errorMsg}</p>
+                  <p>Nothing was written. The brief is still in the form.</p>
+                </EmptyState>
+              )}
+
+              {aiResult && !active && (
+                <EmptyState compact tone="warn" label="No draft to show" title="No copy for the chosen platforms.">
+                  <p>The answer has no copy for the platforms that are on in the brief. Turn a platform on, or draft again.</p>
+                </EmptyState>
+              )}
+
+              {aiResult && active && activeLength && (
+                <div className="space-y-4 animate-fade-in">
+                  <ProviderNote provider={aiProvider} kind="drafts" />
+
+                  <DraftBoard
+                    idBase="copilot-draft"
+                    tabsLabel="Drafts by platform"
+                    tabs={available.map((p) => ({ id: p, label: platformLabel(p), icon: <PlatformIcon platform={p} className="w-3.5 h-3.5" /> }))}
+                    active={active}
+                    onActive={(id: string) => setActivePlatform(id as PlatformType)}
+                    label={VARIANT_NAME[active]}
+                    meta={copyCounter(active, activeText)}
+                    text={activeText}
+                    onText={(next: string) => setEdits((prev: Record<string, string>) => ({ ...prev, [active]: next }))}
+                    textLabel={`${VARIANT_NAME[active]} for ${draftsFor?.title || 'the film'}`}
+                    footer={
+                      <>
+                        <Button
+                          variant="navy"
+                          size="sm"
+                          disabled={Boolean(addedAt) || !activeText.trim()}
+                          icon={addedAt ? <Check aria-hidden className="w-4 h-4" /> : <ListPlus aria-hidden className="w-4 h-4" />}
+                          onClick={() => handlePushToQueue(active, activeText)}
+                        >
+                          {addedAt ? 'In the queue' : 'Add to the queue'}
+                        </Button>
+                        <button
+                          type="button"
+                          className={boardQuietButton}
+                          disabled={Boolean(sentAs) || typefullyOff || typefullySending !== null || !activeText.trim()}
+                          aria-busy={typefullySending === active || undefined}
+                          title={typefullyOff ? 'The Typefully key is not set. See the Typefully line below.' : 'Send this draft to Typefully'}
+                          onClick={() => handlePushToTypefully(active, activeText)}
+                        >
+                          {typefullySending === active ? (
+                            <Loader2 aria-hidden className="w-4 h-4 animate-spin" />
+                          ) : sentAs ? (
+                            <Check aria-hidden className="w-4 h-4" />
+                          ) : (
+                            <Send aria-hidden className="w-4 h-4" />
+                          )}
+                          {typefullySending === active ? 'Sending' : sentAs ? 'Sent to Typefully' : 'Send to Typefully'}
+                        </button>
+                        <button type="button" className={boardQuietButton} onClick={() => handleCopy(`draft-${active}`, activeText)}>
+                          <Copy aria-hidden className="w-4 h-4" /> Copy
+                        </button>
+                        <span role="status" className="t-label text-ground/75">
+                          {copyWord(copied[`draft-${active}`])}
+                        </span>
+                      </>
+                    }
+                  />
+
+                  {activeLength.over > 0 && activeLength.limit !== null && (
+                    <StatusLine
+                      tone="warn"
+                      word="Too long"
+                      detail={`${platformLabel(active)} takes ${activeLength.limit.toLocaleString()} characters. This draft counts as ${activeLength.count.toLocaleString()}: ${activeLength.over.toLocaleString()} over.`}
+                    />
+                  )}
+
+                  <dl className="border-t border-rule">
+                    <FactRow role="Planner queue">
+                      {addedAt ? (
+                        <StatusLine
+                          tone="ok"
+                          word="Added"
+                          detail={`In the Planner, planned for ${formatClock(new Date(addedAt))}. Change the time there. Nothing is posted.`}
+                          live
+                        />
+                      ) : (
+                        <p className="t-meta text-muted">
+                          A queued draft goes to the Planner in this browser, planned for two hours from now. Nothing is posted.
+                        </p>
+                      )}
+                    </FactRow>
+
+                    <FactRow role="Typefully">
+                      {typefullyConnected === null && <StatusLine tone="idle" word="Not known" detail="The Hub server has not said if the key is set." />}
+                      {typefullyOff && (
+                        <>
+                          <StatusLine tone="idle" word="Off" detail="Sends from here are off." />
+                          <p className="t-meta text-muted mt-1 max-w-[64ch]">
+                            Open typefully.com, Settings, API, and create an API key. It must be a v2 key: keys made before v2 no longer work. Add{' '}
+                            <code className="t-code text-ink">TYPEFULLY_API_KEY</code> to the <code className="t-code text-ink">.env</code> file in the
+                            Hub folder and start the Hub again.
+                          </p>
+                        </>
+                      )}
+                      {typefullyConnected === true && (
+                        <div className="space-y-1.5">
+                          {sentAs ? (
+                            <StatusLine
+                              tone="ok"
+                              word="Sent"
+                              detail={sentAs === 'slot' ? 'In the next free slot of your Typefully queue.' : 'In your Typefully drafts.'}
+                              live
+                            />
+                          ) : (
+                            <StatusLine
+                              tone="ok"
+                              word="Key set"
+                              detail={
+                                typefullyAutoSchedule
+                                  ? 'A send goes into the next free slot of your Typefully queue. Typefully posts it at that time.'
+                                  : 'A send puts the draft in your Typefully drafts. It is not posted.'
+                              }
+                            />
+                          )}
+                          <Switch
+                            label="Schedule into the next free slot"
+                            checked={typefullyAutoSchedule}
+                            onChange={setTypefullyAutoSchedule}
+                            title="On: Typefully schedules a send into the next free slot of your queue. Off: a send stays a draft."
+                          />
+                        </div>
+                      )}
+                      {typefullyError && <StatusLine className="mt-1.5" tone="error" word="Not sent" detail={typefullyError} live />}
+                    </FactRow>
+
+                    {tags.length > 0 && (
+                      <FactRow role="Tags">
+                        <p className="t-body text-ink break-words">{tags.join(' ')}</p>
+                        <p className="t-meta text-muted mt-0.5">
+                          {isModel(aiProvider) ? `${providerName(aiProvider)} suggested them.` : 'From the template.'} They go with a draft into the
+                          Planner queue.
+                        </p>
+                      </FactRow>
+                    )}
+
+                    {(estimate !== null || advice) && (
+                      <FactRow role="Model estimate">
+                        <div className="flex items-start gap-3">
+                          <Stamp value={estimate} size="card" variant="outline" srLabel={`Model estimate: ${estimate} out of 100`} />
+                          <div className="min-w-0">
+                            <p className="t-meta text-muted">
+                              {estimate !== null && `${providerName(aiProvider)} guessed this reach score, out of 100. `}
+                              Nothing measured it. It is an estimate, not a result.
+                            </p>
+                            {advice && <p className="t-body text-ink mt-1">Its advice, also a guess: “{advice}”</p>}
+                          </div>
+                        </div>
+                      </FactRow>
+                    )}
+                  </dl>
+                </div>
+              )}
+            </Panel>
+          </div>
+        </div>
+      )}
+
+      {activeSubTab === 'polisher' && (
+        <div role="tabpanel" aria-labelledby="copilot-view-polisher" className="mt-5 grid gap-x-8 gap-y-section lg:grid-cols-12">
+          {/* The rough line */}
+          <Panel rule="none" className="lg:col-span-5" label="Your line" title="What to polish">
+            <form noValidate onSubmit={handlePolishDraft} className="space-y-4">
+              {handoff && (
                 <div>
-                  <h3 className="font-serif font-bold text-lg text-zinc-200">
-                    Ready to Generate LUNARA Social Campaign
-                  </h3>
-                  <p className="text-xs text-zinc-400 mt-1 max-w-md mx-auto">
-                    Select a movie from your film journal on the left, choose your tone strategy, and your AI copilot will construct tailored posts for X, Instagram, Letterboxd, and TikTok.
+                  <p className="t-label text-gold">From the Planner</p>
+                  <p className="t-meta text-muted mt-1">
+                    {handoff.title ? `The post for ${handoff.title}.` : 'A post with no film named.'} A polish does not change the post. Copy a
+                    version, then paste it into the post in the Planner.
                   </p>
                 </div>
-              </div>
-            )}
+              )}
 
-            {isLoading && (
-              <div className="bg-zinc-900/90 rounded-2xl p-12 border border-amber-500/30 text-center space-y-4 animate-pulse">
-                <Sparkles className="w-10 h-10 text-amber-400 animate-spin mx-auto" />
-                <h3 className="font-serif text-lg font-bold text-amber-300">
-                  Crafting Cinephile Campaign Copy...
-                </h3>
-                <p className="text-xs text-zinc-400">
-                  Optimizing character limits, hashtags, and CTA links for {filmTitle || 'selected movie'}.
-                </p>
-              </div>
-            )}
-
-            {aiResult && (
-              <div className="space-y-4 animate-scaleUp">
-                
-                {/* AI Score & Advice Banner */}
-                <div className="bg-gradient-to-r from-amber-950/60 to-purple-950/60 p-4 rounded-xl border border-amber-500/40 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <Zap className="w-4 h-4 text-amber-400" />
-                      <span className="text-xs font-bold text-amber-200">
-                        Viral Potential Index: {aiResult.engagementScore || 92}/100
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-300 mt-1 font-serif italic">
-                      "{aiResult.engagementAdvice}"
-                    </p>
-                  </div>
-                  {aiProvider && (
-                    <span className="shrink-0 text-[10px] font-mono uppercase tracking-wider text-zinc-400 bg-zinc-950/60 px-2 py-1 rounded border border-zinc-700">
-                      via {aiProvider}
-                    </span>
-                  )}
-                </div>
-
-                {typefullyError && (
-                  <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{typefullyError}</span>
-                  </div>
-                )}
-
-                {/* Hashtag Suite */}
-                {aiResult.hashtags && (
-                  <div className="p-3 bg-zinc-900 rounded-xl border border-zinc-800 flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="text-zinc-500 font-mono text-[10px] uppercase mr-1">Recommended Hashtags:</span>
-                    {aiResult.hashtags.map((h: string, idx: number) => (
-                      <span key={idx} className="bg-amber-500/10 text-amber-300 font-mono text-[11px] px-2 py-0.5 rounded border border-amber-500/20">
-                        {h}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {/* Twitter / X Variant */}
-                {aiResult.twitterCopy && selectedPlatforms.includes('twitter') && (
-                  <div className="bg-zinc-900/90 p-5 rounded-2xl border border-sky-500/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-2 text-xs font-bold text-sky-400">
-                        <PlatformIcon platform="twitter" /> X / Twitter Post Variant
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {renderTypefullyButton('twitter', aiResult.twitterCopy)}
-
-                        <button
-                          onClick={() => handlePushToQueue('twitter', aiResult.twitterCopy)}
-                          disabled={addedPostsMap['twitter']}
-                          className={`flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
-                            addedPostsMap['twitter']
-                              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                              : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
-                          }`}
-                        >
-                          {addedPostsMap['twitter'] ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-                          {addedPostsMap['twitter'] ? 'Added to Queue' : '+ Push to Queue'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-zinc-200 font-serif leading-relaxed whitespace-pre-wrap">
-                      {aiResult.twitterCopy}
-                    </p>
-                  </div>
-                )}
-
-                {/* Instagram Variant */}
-                {aiResult.instagramCaption && selectedPlatforms.includes('instagram') && (
-                  <div className="bg-zinc-900/90 p-5 rounded-2xl border border-pink-500/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-2 text-xs font-bold text-pink-400">
-                        <PlatformIcon platform="instagram" /> Instagram Caption
-                      </span>
-                      <div className="flex items-center gap-2">
-                      {renderTypefullyButton('instagram', aiResult.instagramCaption)}
-                      <button
-                        onClick={() => handlePushToQueue('instagram', aiResult.instagramCaption)}
-                        disabled={addedPostsMap['instagram']}
-                        className={`flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
-                          addedPostsMap['instagram']
-                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                            : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
-                        }`}
-                      >
-                        {addedPostsMap['instagram'] ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-                        {addedPostsMap['instagram'] ? 'Added to Queue' : '+ Push to Queue'}
-                      </button>
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-zinc-200 font-serif leading-relaxed whitespace-pre-wrap">
-                      {aiResult.instagramCaption}
-                    </p>
-                  </div>
-                )}
-
-                {/* Letterboxd Variant */}
-                {aiResult.letterboxdReview && selectedPlatforms.includes('letterboxd') && (
-                  <div className="bg-zinc-900/90 p-5 rounded-2xl border border-emerald-500/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-2 text-xs font-bold text-emerald-400">
-                        <PlatformIcon platform="letterboxd" /> Letterboxd Review
-                      </span>
-                      <div className="flex items-center gap-2">
-                      {renderTypefullyButton('letterboxd', aiResult.letterboxdReview)}
-                      <button
-                        onClick={() => handlePushToQueue('letterboxd', aiResult.letterboxdReview)}
-                        disabled={addedPostsMap['letterboxd']}
-                        className={`flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
-                          addedPostsMap['letterboxd']
-                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                            : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
-                        }`}
-                      >
-                        {addedPostsMap['letterboxd'] ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-                        {addedPostsMap['letterboxd'] ? 'Added to Queue' : '+ Push to Queue'}
-                      </button>
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-zinc-200 font-serif leading-relaxed whitespace-pre-wrap">
-                      {aiResult.letterboxdReview}
-                    </p>
-                  </div>
-                )}
-
-                {/* TikTok Variant */}
-                {aiResult.tikTokScript && selectedPlatforms.includes('tiktok') && (
-                  <div className="bg-zinc-900/90 p-5 rounded-2xl border border-teal-500/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-2 text-xs font-bold text-teal-300">
-                        <PlatformIcon platform="tiktok" /> TikTok Reel Video Script
-                      </span>
-                      <div className="flex items-center gap-2">
-                      {renderTypefullyButton('tiktok', aiResult.tikTokScript)}
-                      <button
-                        onClick={() => handlePushToQueue('tiktok', aiResult.tikTokScript)}
-                        disabled={addedPostsMap['tiktok']}
-                        className={`flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
-                          addedPostsMap['tiktok']
-                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                            : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
-                        }`}
-                      >
-                        {addedPostsMap['tiktok'] ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-                        {addedPostsMap['tiktok'] ? 'Added to Queue' : '+ Push to Queue'}
-                      </button>
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-zinc-200 font-serif leading-relaxed whitespace-pre-wrap">
-                      {aiResult.tikTokScript}
-                    </p>
-                  </div>
-                )}
-
-              </div>
-            )}
-
-          </div>
-
-        </div>
-      )}
-
-      {/* Copy Polisher Tool Sub-Tab */}
-      {activeSubTab === 'polisher' && (
-        <div className="max-w-3xl mx-auto bg-zinc-900/90 rounded-2xl p-6 border border-zinc-800 space-y-6">
-          <div>
-            <h3 className="font-serif text-lg font-bold text-zinc-100 flex items-center gap-2">
-              <Zap className="w-5 h-5 text-purple-400" />
-              <span>Draft Copy Polisher</span>
-            </h3>
-            <p className="text-xs text-zinc-400">
-              Paste any rough sentence or film critique snippet and your AI copilot will refashion it into Concise, Editorial, and Provocative hooks.
-            </p>
-          </div>
-
-          <div className="space-y-4">
-            <div>
-              <label className="block text-xs font-mono uppercase text-zinc-400 mb-1">
-                Rough Draft Content
-              </label>
-              <textarea
-                rows={4}
+              <Field
+                as="textarea"
+                label="Rough draft"
+                rows={6}
+                placeholder="Paste a rough line or a piece of a review."
                 value={polishDraft}
-                onChange={(e) => setPolishDraft(e.target.value)}
-                placeholder="Paste rough text here e.g. Dune 2 has great sound design and the sand worms look really real..."
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-xs text-zinc-200 focus:outline-none focus:border-purple-500/50 font-serif"
+                onChange={(e: any) => setPolishDraft(e.target.value)}
+                counter={polishDraft ? copyCounter(polishPlatform, polishDraft) : undefined}
+                hint="Three versions come back: short, editorial and hot take."
               />
-            </div>
 
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-zinc-400 font-mono">Platform:</span>
-                <select
-                  value={polishPlatform}
-                  onChange={(e) => setPolishPlatform(e.target.value as PlatformType)}
-                  className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
-                >
-                  <option value="twitter">X / Twitter</option>
-                  <option value="instagram">Instagram</option>
-                  <option value="letterboxd">Letterboxd</option>
-                  <option value="tiktok">TikTok</option>
-                </select>
+              <div>
+                <p id="copilot-polish-platform" className={groupLabel}>
+                  Written for
+                </p>
+                <div role="radiogroup" aria-labelledby="copilot-polish-platform" className="flex flex-wrap gap-2">
+                  {polishPlatforms.map((p) => {
+                    const on = polishPlatform === p;
+                    return (
+                      <Chip
+                        key={p}
+                        size="sm"
+                        role="radio"
+                        aria-pressed={undefined}
+                        aria-checked={on}
+                        selected={on}
+                        icon={<PlatformIcon platform={p} className="w-3.5 h-3.5" mono={on} />}
+                        onClick={() => setPolishPlatform(p)}
+                      >
+                        {platformLabel(p)}
+                      </Chip>
+                    );
+                  })}
+                </div>
               </div>
 
-              <button
-                onClick={handlePolishDraft}
-                disabled={isPolishing || !polishDraft}
-                className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center gap-2 transition-all shadow-lg"
+              <Button
+                variant="gold"
+                type="submit"
+                className="w-full sm:w-auto"
+                disabled={!polishDraft.trim()}
+                loading={isPolishing}
+                loadingLabel="Polishing"
+                icon={<Sparkles aria-hidden className="w-4 h-4" />}
               >
-                {isPolishing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                Polish Draft with AI
-              </button>
-            </div>
+                Polish the line
+              </Button>
+            </form>
+          </Panel>
+
+          {/* The three versions */}
+          <div ref={resultRef} className="min-w-0 lg:col-span-7 lg:border-l lg:border-rule lg:pl-8 scroll-mt-[calc(var(--hub-chrome)+1rem)]">
+            <Panel rule="none" label="Three versions" title="On the board">
+              {!polishResult && !isPolishing && !polishError && (
+                <EmptyState label="No versions yet" title="Nothing polished yet.">
+                  <p>Paste a rough line and choose the platform it is for. Three versions come back on the board.</p>
+                  <p>You can edit a version there, copy it, or use it as the next rough draft.</p>
+                </EmptyState>
+              )}
+
+              {isPolishing && <StatusLine tone="busy" word="Polishing" detail={`Three versions for ${platformLabel(polishPlatform)}.`} live />}
+
+              {polishError && !isPolishing && (
+                <EmptyState
+                  tone="error"
+                  label="Not polished"
+                  title="The versions did not come back."
+                  action={
+                    <Button size="sm" onClick={() => handlePolishDraft()}>
+                      Try again
+                    </Button>
+                  }
+                >
+                  <p>{polishError}</p>
+                  <p>Nothing was written. Your draft is still in the form.</p>
+                </EmptyState>
+              )}
+
+              {polishResult && !version && (
+                <EmptyState compact tone="warn" label="No version to show" title="The answer had no copy.">
+                  <p>Polish the line again.</p>
+                </EmptyState>
+              )}
+
+              {polishResult && version && (
+                <div className="space-y-4 animate-fade-in">
+                  <ProviderNote provider={polishProvider} kind="polish" />
+
+                  <DraftBoard
+                    idBase="copilot-polish"
+                    tabsLabel="Polished versions"
+                    tabs={versions.map((v) => ({ id: v.id, label: v.label }))}
+                    active={version}
+                    onActive={(id: string) => setPolishVersion(id as PolishKey)}
+                    label={`${POLISH_VERSIONS.find((v) => v.id === version)?.label} version`}
+                    meta={copyCounter(polishPlatform, versionText)}
+                    text={versionText}
+                    onText={(next: string) => setPolishEdits((prev: Record<string, string>) => ({ ...prev, [version]: next }))}
+                    textLabel={`${POLISH_VERSIONS.find((v) => v.id === version)?.label} version of your draft`}
+                    footer={
+                      <>
+                        <Button
+                          variant="navy"
+                          size="sm"
+                          icon={<Copy aria-hidden className="w-4 h-4" />}
+                          onClick={() => handleCopy(`polish-${version}`, versionText)}
+                        >
+                          Copy the text
+                        </Button>
+                        <button
+                          type="button"
+                          className={boardQuietButton}
+                          title="Put this version in the rough draft field, to polish it again"
+                          onClick={() => setPolishDraft(versionText)}
+                        >
+                          <CornerUpLeft aria-hidden className="w-4 h-4" /> Use as the draft
+                        </button>
+                        <span role="status" className="t-label text-ground/75">
+                          {copyWord(copied[`polish-${version}`])}
+                        </span>
+                      </>
+                    }
+                  />
+                </div>
+              )}
+            </Panel>
           </div>
-
-          {polishResult && (
-            <div className="space-y-4 pt-4 border-t border-zinc-800 animate-scaleUp">
-              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                <span className="text-[10px] font-mono uppercase text-amber-400">1. Concise Hook</span>
-                <p className="text-xs text-zinc-200 font-serif">{polishResult.concise}</p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                <span className="text-[10px] font-mono uppercase text-purple-400">2. Editorial Depth</span>
-                <p className="text-xs text-zinc-200 font-serif">{polishResult.editorial}</p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                <span className="text-[10px] font-mono uppercase text-pink-400">3. Provocative Hot Take</span>
-                <p className="text-xs text-zinc-200 font-serif">{polishResult.provocative}</p>
-              </div>
-            </div>
-          )}
         </div>
       )}
-
     </div>
   );
-};
+}

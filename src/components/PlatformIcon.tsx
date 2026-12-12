@@ -1,73 +1,65 @@
 import React from 'react';
+import { AtSign, Film, Globe, Instagram, Twitter, Video, Youtube } from 'lucide-react';
 import { PlatformType } from '../types';
-import { Twitter, Instagram, Film, Video, AtSign, Globe } from 'lucide-react';
+
+// PlatformIcon: the mark of a social platform, in its own colour.
+// Platform colours live in this file only. Every other part of the Hub
+// stays navy, gold and ink. Use `mono` where the mark sits on a filled
+// control: it then takes the colour of the text around it.
+
+const NAME: Record<PlatformType, string> = {
+  twitter: 'X',
+  instagram: 'Instagram',
+  letterboxd: 'Letterboxd',
+  tiktok: 'TikTok',
+  threads: 'Threads',
+  youtube: 'YouTube',
+};
+
+const BRAND: Record<PlatformType, string> = {
+  twitter: 'text-brand-x',
+  instagram: 'text-brand-instagram',
+  letterboxd: 'text-brand-letterboxd',
+  tiktok: 'text-brand-tiktok',
+  threads: 'text-brand-threads',
+  youtube: 'text-brand-youtube',
+};
+
+const MARK: Record<PlatformType, React.ElementType> = {
+  twitter: Twitter,
+  instagram: Instagram,
+  letterboxd: Film,
+  tiktok: Video,
+  threads: AtSign,
+  youtube: Youtube,
+};
+
+/** The plain name of a platform: "X", "Instagram", "TikTok". */
+export function platformLabel(platform: PlatformType | string): string {
+  return NAME[platform as PlatformType] ?? String(platform);
+}
 
 interface PlatformIconProps {
   platform: PlatformType;
+  /** Size and layout of the mark. Default 16px. */
   className?: string;
+  /** Show the platform name after the mark, as a label. */
   showLabel?: boolean;
+  /** Drop the platform colour. The mark takes the text colour. */
+  mono?: boolean;
 }
 
-export const PlatformIcon: React.FC<PlatformIconProps> = ({ platform, className = "w-4 h-4", showLabel = false }) => {
-  const getIcon = () => {
-    switch (platform) {
-      case 'twitter':
-        return <Twitter className={`${className} text-sky-400`} />;
-      case 'instagram':
-        return <Instagram className={`${className} text-pink-500`} />;
-      case 'letterboxd':
-        return <Film className={`${className} text-emerald-400`} />;
-      case 'tiktok':
-        return <Video className={`${className} text-teal-300`} />;
-      case 'threads':
-        return <AtSign className={`${className} text-purple-400`} />;
-      default:
-        return <Globe className={`${className} text-amber-400`} />;
-    }
-  };
+export function PlatformIcon({ platform, className = 'w-4 h-4', showLabel = false, mono = false }: PlatformIconProps) {
+  const Mark = MARK[platform] ?? Globe;
+  const colour = mono ? '' : (BRAND[platform] ?? 'text-gold');
+  const mark = <Mark aria-hidden className={`${className} ${colour}`.trim()} />;
 
-  const getLabel = () => {
-    switch (platform) {
-      case 'twitter':
-        return 'X / Twitter';
-      case 'instagram':
-        return 'Instagram';
-      case 'letterboxd':
-        return 'Letterboxd';
-      case 'tiktok':
-        return 'TikTok';
-      case 'threads':
-        return 'Threads';
-      default:
-        return platform;
-    }
-  };
+  if (!showLabel) return mark;
 
-  if (showLabel) {
-    return (
-      <span className="inline-flex items-center gap-1.5 font-medium text-xs">
-        {getIcon()}
-        <span>{getLabel()}</span>
-      </span>
-    );
-  }
-
-  return getIcon();
-};
-
-export const getPlatformBg = (platform: PlatformType): string => {
-  switch (platform) {
-    case 'twitter':
-      return 'bg-sky-500/10 border-sky-500/30 text-sky-400';
-    case 'instagram':
-      return 'bg-pink-500/10 border-pink-500/30 text-pink-400';
-    case 'letterboxd':
-      return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400';
-    case 'tiktok':
-      return 'bg-teal-500/10 border-teal-500/30 text-teal-300';
-    case 'threads':
-      return 'bg-purple-500/10 border-purple-500/30 text-purple-400';
-    default:
-      return 'bg-amber-500/10 border-amber-500/30 text-amber-400';
-  }
-};
+  return (
+    <span className="inline-flex items-center gap-1.5 min-w-0 t-label">
+      {mark}
+      <span className="truncate">{platformLabel(platform)}</span>
+    </span>
+  );
+}

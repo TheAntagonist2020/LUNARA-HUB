@@ -1,12 +1,23 @@
 import { FilmJournalEntry, SocialPost, LiveActivity } from '../types';
 
+// Bundled sample data. It is NOT from the site and none of its numbers are
+// measured. The Hub shows it only before the first good sync with the site,
+// and always under the banner "Sample data: not from your site" (App.tsx).
+// The first good sync removes every record in this file.
+//
+// Rules for this file:
+// - Keep the short numeric ids (film-1, post-101, act-1). isSampleId() in
+//   src/data/sample.ts finds sample records by that id shape.
+// - No picture URLs. Stock photos must not stand in for key art, and the
+//   Hub makes no request to a third-party image host for sample data.
+
 export const INITIAL_FILM_JOURNAL: FilmJournalEntry[] = [
   {
     id: 'film-1',
     title: 'Dune: Part Two',
     director: 'Denis Villeneuve',
     year: 2024,
-    posterUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?q=80&w=800&auto=format&fit=crop',
+    posterUrl: '',
     rating: 5,
     reviewText: 'An uncompromising masterpiece of modern sci-fi cinema. Villeneuve achieves a monumental scale where sound design, Hans Zimmer’s brassy score, and Greig Fraser’s golden cinematography merge into pure sensory myth-making.',
     favoriteQuote: 'May thy knife chip and shatter.',
@@ -21,7 +32,7 @@ export const INITIAL_FILM_JOURNAL: FilmJournalEntry[] = [
     signalOverrides: {
       signalContextKicker: 'SIGNAL • MUST-WATCH',
       articleDetailsKicker: 'CRITICAL AUDIT',
-      journalCtaLabel: 'Read Full LUNARA Essay',
+      journalCtaLabel: 'Read the full LUNARA FILM essay',
       journalCtaUrl: 'https://lunarafilm.com/reviews/dune-part-two-masterpiece',
       hideHeroMedia: false,
     },
@@ -45,7 +56,7 @@ export const INITIAL_FILM_JOURNAL: FilmJournalEntry[] = [
     title: 'The Zone of Interest',
     director: 'Jonathan Glazer',
     year: 2023,
-    posterUrl: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=800&auto=format&fit=crop',
+    posterUrl: '',
     rating: 5,
     reviewText: 'Glazer creates a chillingly formalist study of human apathy. The auditory landscape is the real protagonist here—a devastating wall of sound contrast that haunts long after the credits fade.',
     favoriteQuote: 'We want to make sure the garden stays beautiful.',
@@ -83,7 +94,7 @@ export const INITIAL_FILM_JOURNAL: FilmJournalEntry[] = [
     title: 'Challengers',
     director: 'Luca Guadagnino',
     year: 2024,
-    posterUrl: 'https://images.unsplash.com/photo-1517649763962-0c623266010b?q=80&w=800&auto=format&fit=crop',
+    posterUrl: '',
     rating: 4.5,
     reviewText: 'High-octane kinetic romance disguised as a tennis match. Trent Reznor & Atticus Ross deliver a pulsating techno soundtrack that turns every serve into a psychological battleground.',
     favoriteQuote: 'I am taking such good care of my little boys.',
@@ -120,7 +131,7 @@ export const INITIAL_FILM_JOURNAL: FilmJournalEntry[] = [
     title: 'Anatomy of a Fall',
     director: 'Justine Triet',
     year: 2023,
-    posterUrl: 'https://images.unsplash.com/photo-1478720568477-152d9b164e26?q=80&w=800&auto=format&fit=crop',
+    posterUrl: '',
     rating: 4.5,
     reviewText: 'Sandra Hüller gives a career-defining performance in a legal drama that is fundamentally about the elusive nature of truth in intimate relationships.',
     favoriteQuote: 'Sometimes a couple is a kind of chaos.',
@@ -143,7 +154,7 @@ export const INITIAL_FILM_JOURNAL: FilmJournalEntry[] = [
     title: 'Mickey 17',
     director: 'Bong Joon-ho',
     year: 2025,
-    posterUrl: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?q=80&w=800&auto=format&fit=crop',
+    posterUrl: '',
     rating: 4.0,
     reviewText: 'Bong Joon-ho returns with a sharp satirical sci-fi piece. Robert Pattinson displays astonishing physical comedy and existential dread across multiple clones.',
     favoriteQuote: 'Dying is a living.',
@@ -173,7 +184,6 @@ export const INITIAL_SOCIAL_POSTS: SocialPost[] = [
     content: 'Denis Villeneuve didn’t just adapt Dune—he built a temple to immersive cinema. Greig Fraser’s framing and Hans Zimmer’s terrifying soundscape make this the definitive theatrical spectacle of the decade. \n\nFull LUNARA FILM review breakdown: https://lunarafilm.com/reviews/dune-part-two-masterpiece',
     scheduledTime: '2026-07-28T18:00:00Z',
     status: 'published',
-    mediaUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?q=80&w=800&auto=format&fit=crop',
     engagementStats: {
       likes: 12450,
       shares: 3120,
@@ -193,7 +203,6 @@ export const INITIAL_SOCIAL_POSTS: SocialPost[] = [
     content: 'The court is a battlefield and love is the point scored. 🎾\n\nGuadagnino’s CHALLENGERS is fueled by Reznor & Ross’s relentless techno rhythm and three electrifying performances.\n\nHave you logged this on Letterboxd yet? Tap link in bio for our deep-dive essay on Guadagnino’s visual kineticism.',
     scheduledTime: '2026-07-28T21:30:00Z',
     status: 'scheduled',
-    mediaUrl: 'https://images.unsplash.com/photo-1517649763962-0c623266010b?q=80&w=800&auto=format&fit=crop',
     engagementStats: {
       likes: 8900,
       shares: 1200,
@@ -212,7 +221,6 @@ export const INITIAL_SOCIAL_POSTS: SocialPost[] = [
     content: '★★★★★ - "A monumental achievement in audio storytelling. The horror is never pictured on screen; it lives entirely inside Tarn Willers and Johnnie Burn’s unbearable sound mix. Glazer forces us to confront our own capacity for compartmentalization."',
     scheduledTime: '2026-07-29T10:00:00Z',
     status: 'queued',
-    mediaUrl: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=800&auto=format&fit=crop',
     engagementStats: {
       likes: 4200,
       shares: 980,
@@ -230,7 +238,6 @@ export const INITIAL_SOCIAL_POSTS: SocialPost[] = [
     content: 'POV: You die for a living and Robert Pattinson is your boss 💀🎬 Bong Joon-ho’s Mickey 17 is coming and here are 3 details you missed in the first look.',
     scheduledTime: '2026-07-29T15:00:00Z',
     status: 'scheduled',
-    mediaUrl: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?q=80&w=800&auto=format&fit=crop',
     engagementStats: {
       likes: 18400,
       shares: 4200,
@@ -264,7 +271,7 @@ export const INITIAL_LIVE_ACTIVITIES: LiveActivity[] = [
     timestamp: 'Just now',
     platform: 'letterboxd',
     username: '@cinephile_mara',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=150&auto=format&fit=crop',
+    avatar: '',
     action: 'logged',
     filmTitle: 'Dune: Part Two',
     postSnippet: 'Replied: "LUNARA FILM review hit the nail on the head regarding the sound design!"',
@@ -275,7 +282,7 @@ export const INITIAL_LIVE_ACTIVITIES: LiveActivity[] = [
     timestamp: '1m ago',
     platform: 'twitter',
     username: '@film_junkie_99',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=150&auto=format&fit=crop',
+    avatar: '',
     action: 'retweeted',
     filmTitle: 'Dune: Part Two',
     postSnippet: 'Retweeted LUNARA FILM Dune breakdown to 14.2k followers',
@@ -286,10 +293,10 @@ export const INITIAL_LIVE_ACTIVITIES: LiveActivity[] = [
     timestamp: '3m ago',
     platform: 'instagram',
     username: '@lens_and_light',
-    avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?q=80&w=150&auto=format&fit=crop',
+    avatar: '',
     action: 'clicked_link',
     filmTitle: 'Challengers',
-    postSnippet: 'Clicked LUNARA Website link from Instagram Bio',
+    postSnippet: 'Clicked the LUNARA FILM website link from the Instagram bio',
     engagementDelta: 1
   },
   {
@@ -297,7 +304,7 @@ export const INITIAL_LIVE_ACTIVITIES: LiveActivity[] = [
     timestamp: '5m ago',
     platform: 'tiktok',
     username: '@movie_buff_leo',
-    avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=150&auto=format&fit=crop',
+    avatar: '',
     action: 'shared',
     filmTitle: 'Mickey 17',
     postSnippet: 'Shared Mickey 17 preview reel on TikTok',
@@ -308,10 +315,10 @@ export const INITIAL_LIVE_ACTIVITIES: LiveActivity[] = [
     timestamp: '8m ago',
     platform: 'letterboxd',
     username: '@a24_obsessed',
-    avatar: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?q=80&w=150&auto=format&fit=crop',
+    avatar: '',
     action: 'liked',
     filmTitle: 'The Zone of Interest',
-    postSnippet: 'Liked LUNARA 5-star review on Letterboxd',
+    postSnippet: 'Liked a LUNARA FILM 5-star review on Letterboxd',
     engagementDelta: 1
   }
 ];

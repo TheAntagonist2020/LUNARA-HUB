@@ -110,7 +110,8 @@ enough for personal use of this hub.
 ### Option C — offline templates ($0, no network)
 
 Set `AI_PROVIDER=template` (or simply configure nothing). Deterministic
-LUNARA-styled copy, generated locally.
+LUNARA FILM copy, generated locally. A template uses only what you give it.
+It adds no rating, no link and no score of its own.
 
 ## WordPress journal sync (your existing WordPress.com plan)
 
@@ -118,6 +119,9 @@ The **Journal** tab has a **“Sync lunarafilm.com”** button that pulls your
 published posts (`review`, `journal`, and standard posts) through the public
 WordPress.com REST API into the journal — no credentials needed for published
 content. Change the source with `WP_SITE` / `WP_POST_TYPES` in `.env`.
+
+A synced entry has no score and no director. The site's feed does not carry
+them, and the Hub does not invent them. Edit an entry to add your own.
 
 ## Pitches — you decide what Dispatch writes
 
@@ -165,7 +169,7 @@ switched v1 off on 15 June 2026, and v1 keys don't work with v2, so if your
 key predates that, make a new one. Drafts go to the first social set on the
 account and to every platform connected in it; narrow that with
 `TYPEFULLY_SOCIAL_SET_ID` / `TYPEFULLY_PLATFORMS`. The Newsreel's dispatch
-panel and the **⚡ Typefully** buttons in the AI Copilot Studio push copy
+panel and the **⚡ Typefully** buttons in the Copilot tab push copy
 straight into your drafts (or the next free queue slot). `npm run doctor`
 makes a real v2 call, so a stale key shows up there instead of on your first post.
 
@@ -221,6 +225,30 @@ Publishing doesn't require the hub at all — the site is the always-on part:
   (the site's MCP bridge works from anywhere).
 - **wp-admin** in the phone browser: review and publish Dispatch drafts.
 - **Typefully / Buffer apps**: the social queue.
+
+## Design
+
+The Hub is the projection booth of lunarafilm.com. It uses the same house
+as the site: a navy ground, gold, square corners, serif title cards and
+Bebas Neue labels. It stays a dense, fast tool.
+
+- **Tokens** are in `src/index.css` (Tailwind 4 `@theme`). Use the names
+  `ground`, `surface`, `gold`, `gold-light`, `gold-deep`, `ink`, `muted`.
+  State colours (`ok`, `warn`, `bad`, `live`) are small signals and always
+  have a word beside them.
+- **Fonts** are free faces from npm: Bebas Neue, Instrument Serif,
+  Newsreader and JetBrains Mono. `src/main.tsx` imports them once. The app
+  makes no request to a font CDN, so it works on a LAN with no internet.
+  The site's licensed faces must never be added to this public repo.
+- **Primitives** are in `src/components/ui/`. The README there has one
+  example for each. Open `http://localhost:3000/?specimen` to see them all.
+- **Shell**: `src/components/Header.tsx` is the masthead and the phone tab
+  bar. Its state line comes from `GET /api/health`. `src/App.tsx` loads each
+  tab on demand.
+- **No fake data.** A value shows only when a real source gave it. Before
+  the first sync the Hub shows bundled examples under the label
+  "Sample data: not from your site". The first good sync removes them.
+- Nothing is smaller than 12px. Touch targets are 44px on a phone.
 
 ## Scripts
 

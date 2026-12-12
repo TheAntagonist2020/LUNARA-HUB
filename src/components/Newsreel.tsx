@@ -1,23 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion, useDragControls } from 'motion/react';
-import {
-  ArrowUpRight,
-  Clapperboard,
-  Flame,
-  LoaderCircle,
-  RefreshCw,
-  Scissors,
-  Star,
-  Trash2,
-  Undo2,
-  X,
-} from 'lucide-react';
+import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'motion/react';
+import { ArrowLeft, ArrowRight, ArrowUp, ChevronDown, RefreshCw, Star, X } from 'lucide-react';
 import { HotTake, NewsCategory, NewsStory, Spice, WireSourceStatus, WorkshopThread } from '../types';
+import { useHubHealth } from '../data/hub';
+import { Button, EmptyState, ScreenTitle, StatusLine } from './ui';
 import { EMPTY_THREAD } from './newsreel/TakeWorkshop';
-import { StoryCard, StoryCardHandle, StoryImage } from './newsreel/StoryCard';
+import { StoryCard, StoryCardHandle } from './newsreel/StoryCard';
 import { StoryDetail } from './newsreel/StoryDetail';
 import { DispatchIntegrations } from './newsreel/DispatchPanel';
-import { CATEGORY_META, CATEGORY_ORDER, loadJson, saveJson, showtime, timeAgo } from './newsreel/wire';
+import { DeckControls } from './newsreel/DeckControls';
+import { FilterBar } from './newsreel/FilterBar';
+import { Shortlist } from './newsreel/Shortlist';
+import { SourcesSheet } from './newsreel/SourcesSheet';
+import { CATEGORY_META, CATEGORY_ORDER, loadJson, saveJson, showtime } from './newsreel/wire';
 
 const SEEN_KEY = 'lunara_newsreel_seen';
 const SAVED_KEY = 'lunara_newsreel_saved';
@@ -44,45 +39,12 @@ function useMediaQuery(query: string) {
   return matches;
 }
 
-const ControlButton: React.FC<{
-  label: string;
-  caption: string;
-  onClick?: () => void;
-  href?: string;
-  disabled?: boolean;
-  tone?: 'plain' | 'cut' | 'print' | 'take';
-  size?: 'sm' | 'md' | 'lg';
-  children: React.ReactNode;
-}> = ({ label, caption, onClick, href, disabled, tone = 'plain', size = 'md', children }) => {
-  const dims = size === 'lg' ? 'w-[3.75rem] h-[3.75rem] sm:w-16 sm:h-16' : size === 'md' ? 'w-[3.25rem] h-[3.25rem] sm:w-14 sm:h-14' : 'w-10 h-10 sm:w-11 sm:h-11';
-  const tones = {
-    plain: 'border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-600',
-    cut: 'border-rose-400/40 text-rose-300 hover:bg-rose-500/10 hover:border-rose-400',
-    print: 'border-[#D4AF37]/60 text-[#D4AF37] hover:bg-[#D4AF37]/10 hover:border-[#D4AF37]',
-    take: 'border-[#D4AF37] bg-[#D4AF37] text-black shadow-[0_0_32px_rgba(212,175,55,0.35)] hover:bg-[#e8c85a]',
-  }[tone];
-  const inner = (
-    <span className={`${dims} rounded-full border flex items-center justify-center transition-all active:scale-95 ${tones}`}>
-      {children}
-    </span>
-  );
-  return (
-    <div className="flex flex-col items-center gap-1">
-      {href && !disabled ? (
-        <a href={href} target="_blank" rel="noreferrer" aria-label={label} title={label}>
-          {inner}
-        </a>
-      ) : (
-        <button onClick={onClick} disabled={disabled} aria-label={label} title={label} className="disabled:opacity-30 disabled:pointer-events-none">
-          {inner}
-        </button>
-      )}
-      <span className="text-[9px] font-mono uppercase tracking-[0.2em] text-zinc-600">{caption}</span>
-    </div>
-  );
-};
+// A small notice that sits on the top edge of the deck: new stories, or
+// the first-use hint. It never covers the credit line of the card.
+const deckNotice =
+  'pointer-events-auto flex items-center max-w-full whitespace-nowrap bg-ground border font-label uppercase tracking-label leading-none shadow-lift';
 
-export const Newsreel: React.FC = () => {
+export function Newsreel() {
   const [stories, setStories] = useState<NewsStory[] | null>(null);
   const [sources, setSources] = useState<WireSourceStatus[]>([]);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
@@ -121,8 +83,19 @@ export const Newsreel: React.FC = () => {
   const [sheetStory, setSheetStory] = useState<NewsStory | null>(null);
   const [pinned, setPinned] = useState<NewsStory | null>(null);
   const [showSources, setShowSources] = useState(false);
-  const [integrations, setIntegrations] = useState<DispatchIntegrations | null>(null);
-  const isDesktop = useMediaQuery('(min-width: 1024px)');
+  // Integration state comes from the shell, which keeps GET /api/health fresh.
+  const { health } = useHubHealth();
+  const integrations = useMemo<DispatchIntegrations | null>(
+    () =>
+      health
+        ? { typefully: Boolean(health.integrations?.typefullyKey), buffer: Boolean(health.integrations?.bufferKey) }
+        : null,
+    [health]
+  );
+  const isDesktop = useMediaQuery('(min-width: 1024px)'); // side pane, not a sheet
+  const isWide = useMediaQuery('(min-width: 768px)'); // room for counts in the title card
+  const isXl = useMediaQuery('(min-width: 1280px)'); // one-row masthead: the large title fits
+  const reduceMotion = useReducedMotion();
   const topRef = useRef<StoryCardHandle>(null);
   const sheetDrag = useDragControls();
   const marquee = showtime();
@@ -150,10 +123,6 @@ export const Newsreel: React.FC = () => {
 
   useEffect(() => {
     load();
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((h) => setIntegrations({ typefully: Boolean(h?.integrations?.typefullyKey), buffer: Boolean(h?.integrations?.bufferKey) }))
-      .catch(() => setIntegrations(null));
   }, [load]);
 
   // Art and trailers keep arriving for a few seconds after first load — fold
@@ -324,6 +293,7 @@ export const Newsreel: React.FC = () => {
         if (e.key === 'Escape') setSheetStory(null);
         return;
       }
+      if (showSources) return; // the sources dialog owns the keys
       if (view !== 'deck') return;
       const key = e.key.toLowerCase();
       if (e.key === 'ArrowLeft') {
@@ -344,7 +314,7 @@ export const Newsreel: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [sheetStory, view, top, openStory, undo, getTake, takes, spice]);
+  }, [sheetStory, showSources, view, top, openStory, undo, getTake, takes, spice]);
 
   // Lock the page behind the mobile sheet.
   useEffect(() => {
@@ -377,277 +347,268 @@ export const Newsreel: React.FC = () => {
   );
 
   const chips: Array<'all' | NewsCategory> = ['all', ...CATEGORY_ORDER.filter((c) => counts[c] || c === category)];
+  const showHint = !prefs.hintDismissed && Boolean(top);
+
+  const checkedAt = fetchedAt ? new Date(fetchedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
+  const inShortlist = view === 'shortlist';
+  const toggleView = () => setView((v) => (v === 'deck' ? 'shortlist' : 'deck'));
+  const shortlistLabel = inShortlist ? 'Back to the reel' : `Shortlist, ${saved.length} saved`;
+  // The state of the wire in words, for the phone title card.
+  const wireLine = stories
+    ? `${counts.all} on the wire${sources.length > 0 ? ` · ${liveSources}/${sources.length} sources` : ''}`
+    : error
+      ? 'Wire down'
+      : 'Tuning in';
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <div className="lg:grid lg:grid-cols-[minmax(340px,430px)_minmax(0,1fr)] lg:gap-10 xl:gap-14">
-      <section className="newsreel-stage flex flex-col gap-2.5 sm:gap-4 min-w-0">
-        {/* Marquee */}
-        <div className="space-y-1">
-          <p className="text-[10px] font-mono uppercase tracking-[0.24em] text-[#D4AF37] flex items-center gap-2 truncate">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.9)] shrink-0" />
-            Newsreel<span className="hidden sm:inline"> · {marquee.kicker}</span>
-          </p>
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="font-serif italic text-[2rem] sm:text-4xl leading-tight bg-gradient-to-r from-[#e8d5a0] via-[#D4AF37] to-[#a8862e] bg-clip-text text-transparent pb-0.5 truncate">
-              {marquee.title}
-            </h1>
-            <div className="flex items-center gap-2 shrink-0">
+    <div className="newsreel-stage flex flex-col gap-3 md:gap-4 min-w-0 [--reel-pad:2rem] md:[--reel-pad:5rem] [--reel-min:31rem] md:[--reel-min:38rem] md:[--reel-max:62rem]">
+      {/* The title card */}
+      <ScreenTitle
+        className="shrink-0"
+        size={isXl ? 'lg' : 'md'}
+        label={
+          isWide ? (
+            <>Newsreel · {marquee.kicker}</>
+          ) : (
+            <>
+              Newsreel <span aria-hidden>· </span>
               <button
-                onClick={() => setView((v) => (v === 'deck' ? 'shortlist' : 'deck'))}
-                aria-pressed={view === 'shortlist'}
-                aria-label={view === 'shortlist' ? 'Back to the reel' : `Shortlist, ${saved.length} saved`}
-                className={`h-9 px-3 rounded-full border text-[10px] font-mono uppercase tracking-[0.16em] flex items-center gap-1.5 transition-all ${
-                  view === 'shortlist' ? 'border-[#D4AF37] bg-[#D4AF37] text-black' : 'border-zinc-800 text-zinc-300 hover:border-[#D4AF37]/60'
-                }`}
+                type="button"
+                onClick={() => setShowSources(true)}
+                aria-expanded={showSources}
+                aria-haspopup="dialog"
+                className="relative inline-flex items-center gap-1 uppercase text-muted after:absolute after:-inset-x-2 after:-inset-y-4"
               >
-                <Star className={`w-3.5 h-3.5 ${view === 'shortlist' ? 'fill-black' : ''}`} />
-                <span className="hidden sm:inline lg:hidden">{view === 'shortlist' ? 'Back to reel' : 'Shortlist'}</span>
-                {view !== 'shortlist' && saved.length > 0 && <span>{saved.length}</span>}
+                {wireLine}
+                <ChevronDown aria-hidden className="w-3.5 h-3.5 text-gold" />
               </button>
-              <button
+            </>
+          )
+        }
+        title={marquee.title}
+        counts={
+          isWide && stories
+            ? [
+                { value: counts.all, label: 'on the wire' },
+                { value: sources.length > 0 ? `${liveSources}/${sources.length}` : null, label: 'sources answered' },
+              ]
+            : undefined
+        }
+        actions={
+          isWide ? (
+            <>
+              <Button
+                size="sm"
+                variant={inShortlist ? 'gold' : 'outline'}
+                onClick={toggleView}
+                aria-pressed={inShortlist}
+                aria-label={shortlistLabel}
+                icon={inShortlist ? <ArrowLeft aria-hidden className="w-4 h-4" /> : <Star aria-hidden className="w-4 h-4" />}
+              >
+                {inShortlist ? 'Back to the reel' : 'Shortlist'}
+                {!inShortlist && saved.length > 0 && <span className="tabular-nums">{saved.length}</span>}
+              </Button>
+              <Button
+                size="sm"
+                variant="plain"
                 onClick={() => load(true)}
-                disabled={loading}
+                loading={loading}
+                loadingLabel="Checking"
+                title={checkedAt ? `Last check ${checkedAt}` : 'Check the wire'}
+                icon={<RefreshCw aria-hidden className="w-4 h-4" />}
+              >
+                Check the wire
+              </Button>
+              <Button size="sm" variant="plain" onClick={() => setShowSources(true)} aria-expanded={showSources} aria-haspopup="dialog">
+                Sources
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant={inShortlist ? 'gold' : 'outline'}
+                iconOnly={!inShortlist && saved.length === 0}
+                onClick={toggleView}
+                aria-pressed={inShortlist}
+                aria-label={shortlistLabel}
+                icon={inShortlist ? <ArrowLeft aria-hidden className="w-4 h-4" /> : <Star aria-hidden className="w-4 h-4" />}
+              >
+                {inShortlist ? 'Reel' : saved.length > 0 ? <span className="tabular-nums">{saved.length}</span> : null}
+              </Button>
+              <Button
+                size="sm"
+                variant="plain"
+                iconOnly
+                onClick={() => load(true)}
+                loading={loading}
                 aria-label="Check the wire for new stories"
                 title="Check the wire"
-                className="w-9 h-9 rounded-full border border-zinc-800 text-zinc-400 hover:text-[#D4AF37] hover:border-[#D4AF37]/60 flex items-center justify-center transition-all disabled:opacity-40"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-          </div>
-          <button
-            onClick={() => setShowSources((v) => !v)}
-            className="-mt-1 sm:mt-0 text-[10px] font-mono uppercase tracking-[0.14em] text-zinc-500 hover:text-zinc-300 text-left"
-            aria-expanded={showSources}
-          >
-            {stories ? `${counts.all} on the wire` : 'Tuning in'}
-            {sources.length > 0 && ` · ${liveSources}/${sources.length} sources`}
-            {fetchedAt && ` · ${new Date(fetchedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
-          </button>
-        </div>
+                icon={<RefreshCw aria-hidden className="w-4 h-4" />}
+              />
+            </>
+          )
+        }
+      />
 
-        {showSources && (
-          <div className="rounded-2xl border border-zinc-800 bg-[#0a0a0a] p-3 text-[11px] space-y-2">
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-              {sources.map((s) => (
-                <p key={`${s.kind}-${s.id}`} className="flex items-center gap-1.5 min-w-0" title={s.error || `${s.count} stories`}>
-                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${s.ok ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-                  <span className={`truncate ${s.ok ? 'text-zinc-300' : 'text-zinc-500'}`}>{s.label}</span>
-                  <span className="text-zinc-600 font-mono text-[9px] shrink-0">{s.ok ? s.count : s.error}</span>
-                </p>
-              ))}
-            </div>
-            <p className="text-zinc-500 leading-relaxed">
-              Trades + official studio channels, all free. {tmdbOn === false && 'Official key art and trailers via TMDB are off — add a free TMDB_API_KEY to .env to turn them on. '}
-              The wire reads only; site drafts stay with Lunara Dispatch.
-            </p>
-          </div>
-        )}
+      {/* Filters: square chips that wrap (one line and a "+N" control on a phone) */}
+      {!inShortlist && <FilterBar chips={chips} category={category} counts={stories ? counts : null} onPick={setCategory} />}
 
-        {view === 'deck' ? (
-          <>
-            {/* Category chips */}
-            <div className="-mx-4 px-4 sm:mx-0 sm:px-0 flex gap-1.5 overflow-x-auto scrollbar-none shrink-0" role="tablist" aria-label="Filter the wire">
-              {chips.map((c) => {
-                const on = category === c;
-                const n = counts[c] || 0;
-                return (
-                  <button
-                    key={c}
-                    role="tab"
-                    aria-selected={on}
-                    onClick={() => setCategory(c)}
-                    className={`shrink-0 px-3 py-1.5 rounded-full border text-[10px] font-mono uppercase tracking-[0.16em] transition-all ${
-                      on ? 'border-[#D4AF37] text-black bg-[#D4AF37]' : 'border-zinc-800 text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    {c === 'all' ? 'All' : CATEGORY_META[c].chip}
-                    <span className={on ? 'text-black/60' : 'text-zinc-600'}> {n}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* The deck */}
-            <div className="relative flex-1 min-h-0">
-              {freshCount > 0 && (
-                <button
-                  onClick={applyFreshReel}
-                  className="absolute -top-1 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#D4AF37] text-black text-[10px] font-bold uppercase tracking-[0.16em] shadow-[0_8px_30px_rgba(212,175,55,0.35)]"
-                >
-                  ↑ {freshCount} fresh off the wire
-                </button>
-              )}
-
-              {loading && !stories && (
-                <div className="absolute inset-0 rounded-[28px] border border-zinc-800 bg-[#0a0a0a] overflow-hidden">
-                  <div className="absolute inset-x-0 top-0 h-[62%] bg-gradient-to-br from-zinc-900 to-[#0a0a0a] animate-pulse" />
-                  <div className="absolute inset-x-0 bottom-0 p-6 space-y-3">
-                    <div className="h-7 w-5/6 rounded bg-zinc-900 animate-pulse" />
-                    <div className="h-7 w-2/3 rounded bg-zinc-900 animate-pulse" />
-                    <p className="pt-2 text-[10px] font-mono uppercase tracking-[0.22em] text-zinc-500 flex items-center gap-2">
-                      <LoaderCircle className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" /> Threading the projector…
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {error && !stories && (
-                <div className="absolute inset-0 rounded-[28px] border border-dashed border-zinc-800 flex flex-col items-center justify-center text-center p-8 gap-3">
-                  <Clapperboard className="w-9 h-9 text-rose-300/70" />
-                  <h2 className="font-serif italic text-3xl text-zinc-100">The projector jammed.</h2>
-                  <p className="text-xs text-zinc-500 font-mono max-w-xs">{error}</p>
-                  <button onClick={() => load()} className="mt-2 px-5 py-2 rounded-full border border-[#D4AF37] text-[#D4AF37] text-[10px] font-bold uppercase tracking-[0.2em] hover:bg-[#D4AF37] hover:text-black transition-all">
-                    Try again
-                  </button>
-                </div>
-              )}
-
-              {stories && stories.length === 0 && (
-                <div className="absolute inset-0 rounded-[28px] border border-dashed border-zinc-800 flex flex-col items-center justify-center text-center p-8 gap-3">
-                  <Clapperboard className="w-9 h-9 text-zinc-600" />
-                  <h2 className="font-serif italic text-3xl text-zinc-100">No signal from the trades.</h2>
-                  <p className="text-xs text-zinc-500 max-w-xs leading-relaxed">
-                    None of the {sources.length} sources answered. Check the connection, then give the wire another go.
-                  </p>
-                  <button onClick={() => setShowSources(true)} className="text-[10px] font-mono uppercase tracking-[0.18em] text-zinc-400 underline underline-offset-4">
-                    See source status
-                  </button>
-                </div>
-              )}
-
-              {stories && stories.length > 0 && !top && (
-                <div className="absolute inset-0 rounded-[28px] border border-dashed border-zinc-800 bg-gradient-to-b from-[#D4AF37]/[0.04] to-transparent flex flex-col items-center justify-center text-center p-8 gap-3">
-                  <Clapperboard className="w-10 h-10 text-[#D4AF37]/70" />
-                  <h2 className="font-serif italic text-[2rem] leading-tight text-zinc-100">That's a wrap on the wire.</h2>
-                  <p className="text-xs text-zinc-500 max-w-xs leading-relaxed">
-                    You've cut or printed every {category === 'all' ? '' : `${CATEGORY_META[category].chip.toLowerCase()} `}story. Fresh
-                    reels land every few minutes.
-                  </p>
-                  <div className="flex flex-wrap justify-center gap-2 pt-2">
-                    <button onClick={rewind} className="px-4 py-2 rounded-full border border-zinc-700 text-zinc-300 text-[10px] font-mono uppercase tracking-[0.18em] hover:border-zinc-500">
-                      Rewind the reel
-                    </button>
-                    <button onClick={() => load(true)} className="px-4 py-2 rounded-full border border-[#D4AF37] text-[#D4AF37] text-[10px] font-bold uppercase tracking-[0.18em] hover:bg-[#D4AF37] hover:text-black transition-all">
-                      Check the wire
-                    </button>
-                    {saved.length > 0 && (
-                      <button onClick={() => setView('shortlist')} className="px-4 py-2 rounded-full border border-zinc-700 text-zinc-300 text-[10px] font-mono uppercase tracking-[0.18em] hover:border-zinc-500">
-                        Shortlist · {saved.length}
+      <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(21rem,27.5rem)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+        <section
+          aria-label={inShortlist ? 'Shortlist' : 'The deck'}
+          className="flex-1 min-h-0 min-w-0 flex flex-col gap-3 lg:pr-8 xl:pr-10 [container-type:inline-size]"
+        >
+          {!inShortlist ? (
+            <>
+              {/* The deck. A card is never taller than 3:2 upright, so a tall
+                  screen does not stretch it. The controls stay under the card. */}
+              <div className="relative flex-1 min-h-0 max-h-[150cqw]">
+                {(freshCount > 0 || showHint) && (
+                  <div className="absolute top-2 inset-x-2 z-30 flex flex-col items-center gap-2 pointer-events-none">
+                    {freshCount > 0 && (
+                      <button type="button" onClick={applyFreshReel} className={`${deckNotice} gap-2 min-h-11 px-3.5 border-gold text-gold text-sm hover:text-gold-light`}>
+                        <ArrowUp aria-hidden className="w-4 h-4" /> {freshCount} fresh off the wire
                       </button>
                     )}
+                    {showHint && (
+                      <div className={`${deckNotice} gap-2.5 pl-3 border-rule-strong text-muted text-xs`}>
+                        <span className="flex items-center gap-1.5">
+                          <ArrowRight aria-hidden className="w-3.5 h-3.5 text-gold" /> Print it
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <ArrowLeft aria-hidden className="w-3.5 h-3.5 text-bad" /> Cut it
+                        </span>
+                        <span>Tap for the take</span>
+                        <button
+                          type="button"
+                          onClick={() => setPrefs((p) => ({ ...p, hintDismissed: true }))}
+                          aria-label="Dismiss hint"
+                          className="w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 shrink-0 inline-flex items-center justify-center border-l border-rule text-muted hover:text-ink"
+                        >
+                          <X aria-hidden className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                )}
 
-              {!prefs.hintDismissed && top && (
-                <div className="absolute -bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 whitespace-nowrap pl-3.5 pr-2 py-1.5 rounded-full bg-black/85 backdrop-blur border border-zinc-800 text-[9px] font-mono uppercase tracking-[0.14em] text-zinc-400">
-                  <span>→ Print it · ← Cut it · Tap for the take</span>
-                  <button onClick={() => setPrefs((p) => ({ ...p, hintDismissed: true }))} aria-label="Dismiss hint" className="p-0.5 text-zinc-600 hover:text-zinc-200">
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
+                {loading && !stories && (
+                  <div aria-busy="true" className="absolute inset-0 flex flex-col overflow-hidden bg-surface border border-rule">
+                    <div className="shrink min-h-0 w-full aspect-video bg-raised animate-pulse" />
+                    <div className="p-4 sm:p-5 space-y-3">
+                      <div className="h-7 w-5/6 bg-raised animate-pulse" />
+                      <div className="h-7 w-2/3 bg-raised animate-pulse" />
+                      <StatusLine className="pt-1" tone="busy" word="Loading" detail="Threading the projector…" live />
+                    </div>
+                  </div>
+                )}
 
-              {visible
-                .slice()
-                .reverse()
-                .map((s, i) => {
-                  const depth = visible.length - 1 - i;
-                  return (
-                    <StoryCard
-                      key={s.id}
-                      ref={depth === 0 ? topRef : undefined}
-                      story={s}
-                      take={takes[s.id] || null}
-                      depth={depth}
-                      enterFrom={enterFrom?.id === s.id ? enterFrom.dir : 0}
-                      onDecide={(dir) => decide(s, dir)}
-                      onOpen={() => openStory(s)}
-                    />
-                  );
-                })}
-            </div>
+                {error && !stories && (
+                  <div className="absolute inset-0 overflow-y-auto">
+                    <EmptyState tone="error" label="The wire did not load" title="The projector jammed." action={<Button onClick={() => load()}>Try again</Button>}>
+                      {error}
+                    </EmptyState>
+                  </div>
+                )}
 
-            {/* Controls */}
-            <div className="flex items-end justify-center gap-3 sm:gap-5 shrink-0 pt-1">
-              <ControlButton label="Undo last swipe" caption="Undo" size="sm" onClick={undo} disabled={!history.length}>
-                <Undo2 className="w-4 h-4" />
-              </ControlButton>
-              <ControlButton label="Cut — pass on this story" caption="Cut" tone="cut" onClick={() => topRef.current?.fling(-1)} disabled={!top}>
-                <Scissors className="w-5 h-5" />
-              </ControlButton>
-              <ControlButton label="Get the hot take" caption="Take" tone="take" size="lg" onClick={() => top && openStory(top, true)} disabled={!top}>
-                <Flame className="w-6 h-6" />
-              </ControlButton>
-              <ControlButton label="Print it — save to the shortlist" caption="Print" tone="print" onClick={() => topRef.current?.fling(1)} disabled={!top}>
-                <Star className="w-5 h-5" />
-              </ControlButton>
-              <ControlButton label="Open the original story" caption="Source" size="sm" href={top?.url} disabled={!top}>
-                <ArrowUpRight className="w-4 h-4" />
-              </ControlButton>
-            </div>
-          </>
-        ) : (
-          /* Shortlist */
-          <div className="flex-1 min-h-0 overflow-y-auto -mx-1 px-1 space-y-2.5">
-            {saved.length === 0 && (
-              <div className="h-full min-h-[320px] rounded-[28px] border border-dashed border-zinc-800 flex flex-col items-center justify-center text-center p-8 gap-3">
-                <Star className="w-9 h-9 text-[#D4AF37]/60" />
-                <h2 className="font-serif italic text-3xl text-zinc-100">Nothing printed yet.</h2>
-                <p className="text-xs text-zinc-500 max-w-xs leading-relaxed">
-                  Swipe right on a story and it lands here — your shortlist for the social desk.
-                </p>
+                {stories && stories.length === 0 && (
+                  <div className="absolute inset-0 overflow-y-auto">
+                    <EmptyState
+                      label="No stories"
+                      title="No signal from the trades."
+                      action={
+                        <Button variant="plain" onClick={() => setShowSources(true)}>
+                          See source status
+                        </Button>
+                      }
+                    >
+                      {sources.length > 0 ? `None of the ${sources.length} sources answered.` : 'No source answered.'} Check the connection, then give
+                      the wire another go.
+                    </EmptyState>
+                  </div>
+                )}
+
+                {stories && stories.length > 0 && !top && (
+                  <div className="absolute inset-0 overflow-y-auto">
+                    <EmptyState
+                      label="Deck finished"
+                      title="That's a wrap on the wire."
+                      action={
+                        <>
+                          <Button variant="plain" onClick={rewind}>
+                            Rewind the reel
+                          </Button>
+                          <Button onClick={() => load(true)}>Check the wire</Button>
+                          {saved.length > 0 && (
+                            <Button variant="plain" onClick={() => setView('shortlist')}>
+                              Shortlist · {saved.length}
+                            </Button>
+                          )}
+                        </>
+                      }
+                    >
+                      You've cut or printed every {category === 'all' ? '' : `${CATEGORY_META[category].chip.toLowerCase()} `}story. Fresh
+                      reels land every few minutes.
+                    </EmptyState>
+                  </div>
+                )}
+
+                {visible
+                  .slice()
+                  .reverse()
+                  .map((s, i) => {
+                    const depth = visible.length - 1 - i;
+                    return (
+                      <StoryCard
+                        key={s.id}
+                        ref={depth === 0 ? topRef : undefined}
+                        story={s}
+                        take={takes[s.id] || null}
+                        depth={depth}
+                        enterFrom={enterFrom?.id === s.id ? enterFrom.dir : 0}
+                        onDecide={(dir) => decide(s, dir)}
+                        onOpen={() => openStory(s)}
+                      />
+                    );
+                  })}
               </div>
-            )}
-            {saved.map((s) => (
-              <div
-                key={s.id}
-                className={`group flex gap-3 p-2.5 rounded-2xl border bg-[#0a0a0a] transition-all ${
-                  panelStory?.id === s.id && isDesktop ? 'border-[#D4AF37]/60' : 'border-zinc-800 hover:border-zinc-700'
-                }`}
-              >
-                <button onClick={() => openStory(s, true)} className="flex gap-3 flex-1 min-w-0 text-left">
-                  <div className="w-24 h-16 rounded-xl overflow-hidden shrink-0 border border-zinc-800">
-                    <StoryImage story={s} />
-                  </div>
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-[9px] font-mono uppercase tracking-[0.18em] text-[#D4AF37]">
-                      {CATEGORY_META[s.category].label}
-                      <span className="text-zinc-600"> · {s.source}{s.publishedAt ? ` · ${timeAgo(s.publishedAt)}` : ''}</span>
-                      {takes[s.id]?.take && <Flame className="inline w-3 h-3 ml-1.5 -mt-0.5 text-[#D4AF37]" />}
-                    </p>
-                    <p className="font-serif text-[15px] leading-snug text-zinc-100 line-clamp-2">{s.title}</p>
-                  </div>
-                </button>
-                <button
-                  onClick={() => toggleSave(s)}
-                  aria-label={`Remove “${s.title}” from the shortlist`}
-                  className="self-center p-2 rounded-full text-zinc-600 hover:text-rose-300 hover:bg-rose-500/10 transition-all"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
 
-      {/* Desktop: the story on top of the deck, fully opened */}
-      <aside className="hidden lg:block min-w-0">
-        <div className="sticky top-24 max-h-[calc(100dvh-7.5rem)] overflow-y-auto pr-2 -mr-2 pb-6">
+              {/* Controls */}
+              <DeckControls
+                canUndo={history.length > 0}
+                hasTop={Boolean(top)}
+                sourceUrl={top?.url}
+                onUndo={undo}
+                onCut={() => topRef.current?.fling(-1)}
+                onTake={() => top && openStory(top, true)}
+                onPrint={() => topRef.current?.fling(1)}
+              />
+            </>
+          ) : (
+            <Shortlist
+              saved={saved}
+              takes={takes}
+              currentId={isDesktop ? panelStory?.id || null : null}
+              onOpen={(s) => openStory(s, true)}
+              onRemove={toggleSave}
+              onBack={() => setView('deck')}
+            />
+          )}
+        </section>
+
+        {/* Desktop: the story on top of the deck, fully opened */}
+        <aside aria-label="The story" className="hidden lg:block min-w-0 min-h-0 overflow-y-auto border-l border-rule pl-8 xl:pl-10 pr-3">
           {panelStory ? (
             detailFor(panelStory)
           ) : (
-            <div className="h-[60vh] rounded-3xl border border-dashed border-zinc-800 flex items-center justify-center text-center p-10">
-              <p className="font-serif italic text-2xl text-zinc-500">The screen's dark. Pull a story onto it.</p>
-            </div>
+            <EmptyState label="No story" title="The screen's dark. Pull a story onto it." />
           )}
-        </div>
-      </aside>
+        </aside>
+      </div>
 
-      {/* Mobile: bottom sheet */}
+      {/* Phone: the story in a bottom sheet. Drag the handle down to close it. */}
       <AnimatePresence>
         {sheetStory && !isDesktop && (
           <>
@@ -656,8 +617,9 @@ export const Newsreel: React.FC = () => {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
+              transition={reduceMotion ? { duration: 0 } : undefined}
               onClick={() => setSheetStory(null)}
-              className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm"
+              className="fixed inset-0 z-50 bg-scrim/80"
             />
             <motion.div
               key="sheet"
@@ -667,7 +629,7 @@ export const Newsreel: React.FC = () => {
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
-              transition={{ type: 'spring', damping: 34, stiffness: 340 }}
+              transition={reduceMotion ? { duration: 0 } : { type: 'spring', damping: 34, stiffness: 340 }}
               drag="y"
               dragListener={false}
               dragControls={sheetDrag}
@@ -676,26 +638,37 @@ export const Newsreel: React.FC = () => {
               onDragEnd={(_, info) => {
                 if (info.offset.y > 120 || info.velocity.y > 700) setSheetStory(null);
               }}
-              className="fixed inset-x-0 bottom-0 z-50 max-h-[92dvh] flex flex-col rounded-t-[28px] bg-[#0a0a0a] border-t border-zinc-800 shadow-[0_-20px_60px_rgba(0,0,0,0.8)]"
+              className="fixed inset-x-0 bottom-0 z-50 max-h-[92dvh] flex flex-col bg-surface border-t-2 border-gold shadow-lift"
             >
-              <div aria-hidden className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[#D4AF37]/60 to-transparent" />
-              <div onPointerDown={(e) => sheetDrag.start(e)} className="shrink-0 pt-3 pb-3 flex justify-center cursor-grab touch-none">
-                <span className="w-12 h-1.5 rounded-full bg-zinc-700" />
+              <div onPointerDown={(e) => sheetDrag.start(e)} className="shrink-0 h-11 flex items-center justify-center cursor-grab touch-none">
+                <span aria-hidden className="w-12 h-1 bg-rule-strong" />
               </div>
               <button
+                type="button"
                 onClick={() => setSheetStory(null)}
                 aria-label="Close"
-                className="absolute top-2.5 right-3 p-2 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-zinc-900"
+                className="absolute top-0 right-0 w-11 h-11 inline-flex items-center justify-center text-muted hover:text-ink hover:bg-raised transition-colors duration-150"
               >
-                <X className="w-5 h-5" />
+                <X aria-hidden className="w-5 h-5" />
               </button>
-              <div className="overflow-y-auto overscroll-contain px-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+              <div className="overflow-y-auto overscroll-contain px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
                 {detailFor(sheetStory)}
               </div>
             </motion.div>
           </>
         )}
       </AnimatePresence>
+
+      {showSources && (
+        <SourcesSheet
+          onClose={() => setShowSources(false)}
+          sources={sources}
+          checkedAt={checkedAt}
+          tmdbOn={tmdbOn}
+          loading={loading}
+          onRefresh={() => load(true)}
+        />
+      )}
     </div>
   );
-};
+}

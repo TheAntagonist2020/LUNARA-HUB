@@ -1,18 +1,11 @@
 import React from 'react';
-import { motion } from 'motion/react';
-import {
-  ArrowUpRight,
-  Check,
-  LoaderCircle,
-  MessageSquarePlus,
-  PenLine,
-  RefreshCw,
-  Send,
-  Sparkles,
-  Square,
-  X,
-} from 'lucide-react';
+import { ArrowUpRight, Check, MessageSquarePlus, PenLine, RefreshCw, Send, Sparkles, Square, X } from 'lucide-react';
 import { timeAgo } from './newsreel/wire';
+import { useHubHealth } from '../data/hub';
+import { Button, Chip, EmptyState, Field, Panel, Stamp, StatusLine, Tag, cx } from './ui';
+import type { StatusTone } from './ui';
+import { Switch } from './ui/Switch';
+import { EnvText, SECTION_ANCHOR, failureKind, plural } from './desk/parts';
 
 // Shapes mirror GET /api/dispatch/pitches (Lunara Dispatch 3.3.0 pitch gate),
 // plus the hub's own `rank` (POST /api/dispatch/pitches/rank — a derived
@@ -44,9 +37,35 @@ interface Pitch {
 type Call = 'write' | 'pass';
 type View = 'all' | 'top' | 'stale';
 
+// What the Desk shows beside its title. `pending` is null until the site
+// answers, and when it cannot: the Desk then shows no count.
+export interface PitchSummary {
+  pending: number | null;
+}
+
+interface PitchInboxProps {
+  /** Anchor id, so a door on the Desk can scroll here. */
+  id?: string;
+  /** Tells the Desk how many pitches wait. */
+  onSummary?: (summary: PitchSummary) => void;
+}
+
+// The result line under the list: a state word and a plain sentence.
+interface Flash {
+  tone: StatusTone;
+  word: string;
+  text: string;
+}
+
 // The site stores GMT as "Y-m-d H:i:s"; feeds send ISO.
 const isoish = (value: string) => (!value ? null : value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
 const stamp = (p: Pitch) => Date.parse(isoish(p.published_at) || isoish(p.created_at) || '') || 0;
+
+// "3h ago", "just now".
+const ago = (iso: string | null) => {
+  const t = timeAgo(iso);
+  return !t || t === 'just now' ? t : `${t} ago`;
+};
 
 // The site sends titles and summaries HTML-escaped (&#039;, &amp;).
 const decodeEntities = (text: string) => {
@@ -61,6 +80,7 @@ const TOP_SCORE = 70;
 const PAGE = 40;
 // The site's decide route takes at most 50 ids per call.
 const DECIDE_CHUNK = 50;
+const ANGLE_MAX = 600;
 
 const STATUS_LABEL: Record<Pitch['status'], string> = {
   pending: 'Waiting on you',
@@ -70,34 +90,61 @@ const STATUS_LABEL: Record<Pitch['status'], string> = {
   skipped: 'Dispatch skipped it',
 };
 
-const scoreTone = (score: number) =>
-  score >= 85
-    ? 'border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/10'
-    : score >= TOP_SCORE
-      ? 'border-zinc-300/60 text-zinc-200 bg-zinc-200/5'
-      : score >= 40
-        ? 'border-zinc-700 text-zinc-400'
-        : 'border-zinc-800 text-zinc-600';
+// Write it and Pass are toggles. The pressed one is filled: gold for a
+// story that goes to the writer, grey for a pass. The word says which.
+function CallButton({
+  tone,
+  pressed,
+  onClick,
+  icon,
+  children,
+}: {
+  tone: Call;
+  pressed: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={cx(
+        'flex-1 inline-flex items-center justify-center gap-1.5 min-h-9 pointer-coarse:min-h-11 px-3 border',
+        'font-label uppercase tracking-label text-sm leading-none whitespace-nowrap select-none',
+        'transition-[background-color,border-color,color] duration-150',
+        tone === 'write'
+          ? pressed
+            ? 'bg-gold border-gold text-ground'
+            : 'border-gold/60 text-gold hover:border-gold hover:bg-gold/10'
+          : pressed
+            ? 'bg-muted border-muted text-ground'
+            : 'border-rule-strong text-ink hover:border-ink/60 hover:bg-raised',
+      )}
+    >
+      {icon}
+      {children}
+    </button>
+  );
+}
 
 // Dispatch finds the stories; Dalton decides which become site drafts.
 // Nothing here writes or publishes by itself — "Write it" hands the pitch to
 // Dispatch, which drafts it (never publishes) into Awaiting Review below.
 // "Rank" asks the model to read the backlog in Dalton's voice and score it,
 // so a 400-pitch week sorts itself into the few worth his time.
-export const PitchInbox: React.FC<{ panelClass: string; hairline: React.ReactNode; delay: number }> = ({
-  panelClass,
-  hairline,
-  delay,
-}) => {
+export function PitchInbox({ id, onSummary }: PitchInboxProps) {
   const [pitches, setPitches] = React.useState<Pitch[] | null>(null);
   const [pitchMode, setPitchMode] = React.useState<boolean | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = React.useState<number | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [calls, setCalls] = React.useState<Record<string, Call>>({});
   const [angles, setAngles] = React.useState<Record<string, string>>({});
   const [angleOpen, setAngleOpen] = React.useState<Record<string, boolean>>({});
   const [sending, setSending] = React.useState<string | null>(null);
-  const [flash, setFlash] = React.useState<string | null>(null);
+  const [flash, setFlash] = React.useState<Flash | null>(null);
   const [modeBusy, setModeBusy] = React.useState(false);
   const [showHistory, setShowHistory] = React.useState(false);
   const [view, setView] = React.useState<View>('all');
@@ -105,17 +152,26 @@ export const PitchInbox: React.FC<{ panelClass: string; hairline: React.ReactNod
   const [ranking, setRanking] = React.useState<{ scored: number; left: number | null } | null>(null);
   const stopRanking = React.useRef(false);
 
+  // The model that would rank, from GET /api/health. Ranking never uses templates.
+  const { health } = useHubHealth();
+  const rankModel = health?.aiProviderOrder?.find((p) => p !== 'template');
+  const rankModelName = rankModel === 'claude' ? 'Claude' : rankModel === 'gemini' ? 'Gemini' : null;
+
   const load = React.useCallback(async () => {
     setLoading(true);
+    let status: number | null = null;
     try {
       const res = await fetch('/api/dispatch/pitches');
+      status = res.status;
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || `Pitches unavailable (HTTP ${res.status})`);
       setPitches(data.pitches || []);
       setPitchMode(Boolean(data.pitchMode));
       setError(null);
+      setErrorStatus(null);
     } catch (err: any) {
       setError(err.message || 'Pitches unavailable');
+      setErrorStatus(status);
       setPitches(null);
     } finally {
       setLoading(false);
@@ -154,11 +210,17 @@ export const PitchInbox: React.FC<{ panelClass: string; hairline: React.ReactNod
     setShown(PAGE);
   }, [view]);
 
-  const toggle = (id: string, call: Call) =>
+  // The Desk title shows the count. No count while the site has not answered.
+  const pendingCount = pitches === null ? null : pending.length;
+  React.useEffect(() => {
+    onSummary?.({ pending: pendingCount });
+  }, [onSummary, pendingCount]);
+
+  const toggle = (pitchId: string, call: Call) =>
     setCalls((c) => {
       const next = { ...c };
-      if (next[id] === call) delete next[id];
-      else next[id] = call;
+      if (next[pitchId] === call) delete next[pitchId];
+      else next[pitchId] = call;
       return next;
     });
 
@@ -193,19 +255,24 @@ export const PitchInbox: React.FC<{ panelClass: string; hairline: React.ReactNod
         passed += data.passed || 0;
         if (data.writer) writer = data.writer;
       }
-      const parts = [];
-      if (approved) parts.push(`${approved} going to the writer — drafts land in Awaiting Review in a few minutes`);
-      if (passed) parts.push(`${passed} passed`);
-      if (approved && writer && writer.queued === false && !writer.running) {
-        parts.push(`the writer didn't start (${writer.message || 'unknown reason'}); the next scheduled run picks them up`);
+      const parts: string[] = [];
+      if (approved) parts.push(`${approved} going to the writer. Drafts land in Awaiting review in a few minutes.`);
+      if (passed) parts.push(`${passed} passed.`);
+      const writerIdle = Boolean(approved && writer && writer.queued === false && !writer.running);
+      if (writerIdle) {
+        parts.push(`The writer did not start (${writer.message || 'unknown reason'}). The next scheduled run picks them up.`);
       }
-      setFlash(parts.join(' · ') || 'Nothing changed — those pitches were already decided.');
+      setFlash(
+        parts.length
+          ? { tone: writerIdle ? 'warn' : 'ok', word: 'Sent', text: parts.join(' ') }
+          : { tone: 'idle', word: 'No change', text: 'Those pitches were already decided.' },
+      );
       setCalls({});
       setAngles({});
       setAngleOpen({});
       await load();
     } catch (err: any) {
-      setFlash(err.message || 'The site did not take the calls.');
+      setFlash({ tone: 'error', word: 'Not sent', text: err.message || 'The site did not take the calls.' });
     } finally {
       setSending(null);
     }
@@ -234,10 +301,14 @@ export const PitchInbox: React.FC<{ panelClass: string; hairline: React.ReactNod
         await load();
         if (!data.remaining || stopRanking.current) break;
       }
-      setFlash(scored ? `${scored} pitch${scored === 1 ? '' : 'es'} scored. Top picks are at the top; the rest can go.` : 'Everything pending is already scored.');
+      setFlash(
+        scored
+          ? { tone: 'ok', word: 'Ranked', text: `${plural(scored, 'pitch', 'pitches')} scored. Top picks are at the top. The rest can go.` }
+          : { tone: 'idle', word: 'No change', text: 'Everything pending is already scored.' },
+      );
       if (scored) setView('top');
     } catch (err: any) {
-      setFlash(err.message || 'Ranking failed.');
+      setFlash({ tone: 'error', word: 'Not ranked', text: err.message || 'Ranking failed.' });
     } finally {
       setRanking(null);
     }
@@ -255,302 +326,358 @@ export const PitchInbox: React.FC<{ panelClass: string; hairline: React.ReactNod
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setPitchMode(Boolean(data.pitchMode));
     } catch (err: any) {
-      setFlash(err.message || 'Could not change pitch mode.');
+      setFlash({ tone: 'error', word: 'Not changed', text: err.message || 'Could not change pitch mode.' });
     } finally {
       setModeBusy(false);
     }
   };
 
-  const chip = (active: boolean) =>
-    `px-3 py-1 rounded-full border text-[10px] font-mono uppercase tracking-[0.14em] transition-all disabled:opacity-30 ${
-      active ? 'border-[#D4AF37]/60 text-[#D4AF37] bg-[#D4AF37]/10' : 'border-zinc-800 text-zinc-500 hover:text-zinc-200'
-    }`;
+  const failure = failureKind(errorStatus);
+  const unranked = pending.length - ranked;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 14 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, delay, ease: 'easeOut' }}
-      className={`${panelClass} p-6 space-y-4`}
-    >
-      {hairline}
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-800 pb-4">
-        <div>
-          <h2 className="text-xl font-serif italic text-zinc-100">Pitches</h2>
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mt-0.5">
-            Dispatch finds the stories — you decide which become site drafts
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <Panel
+      id={id}
+      className={SECTION_ANCHOR}
+      label="From Dispatch"
+      title="Pitches"
+      count={pendingCount}
+      note="Dispatch finds the stories. You decide which become site drafts."
+      actions={
+        <>
           {pitchMode !== null && (
-            <button
-              role="switch"
-              aria-checked={pitchMode}
+            <Switch
+              label="Pitch mode"
+              checked={pitchMode}
               disabled={modeBusy}
-              onClick={() => setMode(!pitchMode)}
-              title={pitchMode ? 'Dispatch waits for your call before writing anything' : 'Dispatch writes drafts on its own'}
-              className={`flex items-center gap-2 px-3 py-1 rounded-full border text-[10px] font-mono uppercase tracking-[0.14em] transition-all disabled:opacity-50 ${
-                pitchMode ? 'border-[#D4AF37]/60 text-[#D4AF37] bg-[#D4AF37]/10' : 'border-zinc-700 text-zinc-400'
-              }`}
-            >
-              <span className={`w-6 h-3.5 rounded-full relative transition-colors ${pitchMode ? 'bg-[#D4AF37]' : 'bg-zinc-700'}`}>
-                <span className={`absolute top-0.5 w-2.5 h-2.5 rounded-full bg-black transition-all ${pitchMode ? 'left-3' : 'left-0.5'}`} />
-              </span>
-              Pitch mode {pitchMode ? 'on' : 'off'}
-            </button>
+              onChange={setMode}
+              title={pitchMode ? 'Dispatch waits for your call before it writes anything' : 'Dispatch writes drafts on its own'}
+            />
           )}
-          <button
+          <Button
+            variant="plain"
+            size="sm"
+            iconOnly
+            loading={loading}
             onClick={load}
-            disabled={loading}
             aria-label="Refresh pitches"
-            className="p-1.5 rounded-full border border-zinc-800 text-zinc-400 hover:text-zinc-100 disabled:opacity-40"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
+            title="Refresh pitches"
+            icon={<RefreshCw aria-hidden className="w-4 h-4" />}
+          />
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {error && (
+          <EmptyState compact tone={failure.tone} label={failure.label} title="The pitch inbox did not load.">
+            <p>
+              <EnvText text={error} />
+            </p>
+          </EmptyState>
+        )}
 
-      {error && <p className="text-xs text-zinc-400 font-mono leading-relaxed">{error}</p>}
+        {pitches === null && !error && <StatusLine tone="busy" word="Loading" detail="Asking the site for pitches." live />}
 
-      {pitches !== null && pitchMode === false && pending.length === 0 && (
-        <p className="text-xs text-zinc-400 leading-relaxed">
-          Pitch mode is off, so Dispatch writes drafts straight from the feeds. Turn it on and each run sends its finds
-          here first — only the ones you pick get written.
-        </p>
-      )}
-      {pitches !== null && pitchMode && pending.length === 0 && (
-        <p className="text-xs text-zinc-400 leading-relaxed">
-          No pitches waiting. The next Dispatch run will file what it finds here.
-          {inFlight > 0 && ` ${inFlight} approved pitch${inFlight === 1 ? ' is' : 'es are'} with the writer.`}
-        </p>
-      )}
+        {pitches !== null && pitchMode === false && pending.length === 0 && (
+          <EmptyState compact label="Pitch mode is off" title="Dispatch writes without asking.">
+            <p>
+              Dispatch writes drafts straight from the feeds. Turn pitch mode on and each run files its finds here first. Only the
+              ones you pick get written.
+            </p>
+          </EmptyState>
+        )}
+        {pitches !== null && pitchMode && pending.length === 0 && (
+          <EmptyState compact label="No pitches" title="Nothing is waiting.">
+            <p>
+              The next Dispatch run files what it finds here.
+              {inFlight > 0 && ` ${inFlight} approved ${inFlight === 1 ? 'pitch is' : 'pitches are'} with the writer.`}
+            </p>
+          </EmptyState>
+        )}
 
-      {pending.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button onClick={() => setView('all')} className={chip(view === 'all')}>
-            All {pending.length}
-          </button>
-          <button onClick={() => setView('top')} disabled={!ranked} className={chip(view === 'top')} title={ranked ? `Scored ${TOP_SCORE} or higher` : 'Rank first'}>
-            Top picks {ranked ? topPicks.length : ''}
-          </button>
-          <button onClick={() => setView('stale')} disabled={!stale.length} className={chip(view === 'stale')} title={`Older than ${STALE_DAYS} days`}>
-            Stale {stale.length}
-          </button>
-          <span className="flex-1" />
-          {ranking ? (
-            <button
-              onClick={() => (stopRanking.current = true)}
-              className="px-3 py-1 rounded-full border border-[#D4AF37]/60 text-[#D4AF37] bg-[#D4AF37]/10 text-[10px] font-mono uppercase tracking-[0.14em] flex items-center gap-1.5"
-            >
-              <LoaderCircle className="w-3 h-3 animate-spin" />
-              {ranking.scored} scored{ranking.left !== null ? ` · ${ranking.left} left` : ''}
-              <Square className="w-2.5 h-2.5 ml-1 fill-current" />
-            </button>
-          ) : (
-            <button
-              onClick={rank}
-              disabled={ranked === pending.length}
-              className={`${chip(false)} flex items-center gap-1.5 border-[#D4AF37]/40 text-[#D4AF37] hover:bg-[#D4AF37]/10`}
-              title={ranked === pending.length ? 'Every pending pitch is scored' : 'Score the backlog in your voice — Claude reads each pitch and says why'}
-            >
-              <Sparkles className="w-3 h-3" />
-              {ranked ? `Rank ${pending.length - ranked} new` : 'Rank with Claude'}
-            </button>
-          )}
-        </div>
-      )}
-
-      {pending.length > 0 && visible.length === 0 && (
-        <p className="text-xs text-zinc-500 leading-relaxed">
-          {view === 'top' ? `Nothing scored ${TOP_SCORE} or higher yet.` : `Nothing older than ${STALE_DAYS} days.`}
-        </p>
-      )}
-
-      {page.length > 0 && (
-        <div className="space-y-2.5">
-          {page.map((p) => {
-            const call = calls[p.id];
-            const when = timeAgo(isoish(p.published_at) || isoish(p.created_at));
-            return (
-              <div
-                key={p.id}
-                className={`p-3 rounded-lg border transition-all ${
-                  call === 'write'
-                    ? 'border-[#D4AF37]/70 bg-[#D4AF37]/[0.06]'
-                    : call === 'pass'
-                      ? 'border-zinc-800 bg-[#050505]/60 opacity-50'
-                      : 'border-zinc-800/90 bg-[#050505]/80'
-                }`}
+        {pending.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Pitch views">
+              <Chip size="sm" selected={view === 'all'} count={pending.length} onClick={() => setView('all')}>
+                All
+              </Chip>
+              <Chip
+                size="sm"
+                selected={view === 'top'}
+                count={ranked ? topPicks.length : null}
+                disabled={!ranked}
+                onClick={() => setView('top')}
+                title={ranked ? `Scored ${TOP_SCORE} or higher` : 'Rank first'}
               >
-                <div className="flex gap-3">
-                  {p.image_url && (
-                    <img
-                      src={p.image_url}
-                      alt=""
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')}
-                      className="w-20 h-14 sm:w-24 sm:h-16 rounded object-cover border border-zinc-800 shrink-0"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="flex items-center gap-2 text-[9px] font-mono uppercase tracking-[0.16em] text-zinc-500">
-                      {p.rank && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded border font-bold tracking-normal ${scoreTone(p.rank.score)}`}
-                          title={`Scored by ${p.rank.provider} ${timeAgo(p.rank.rankedAt)} ago`}
-                        >
-                          {p.rank.score}
-                        </span>
-                      )}
-                      <span className="text-[#D4AF37]">{p.source || 'Source'}</span>
-                      {when && <span>{when === 'just now' ? when : `${when} ago`}</span>}
-                    </p>
-                    <a
-                      href={p.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block text-sm font-serif text-zinc-100 leading-snug hover:text-[#D4AF37]"
-                    >
-                      {decodeEntities(p.title)} <ArrowUpRight className="inline w-3 h-3 text-zinc-600" />
-                    </a>
-                    {p.rank?.why && <p className="text-[12px] text-amber-100/80 italic leading-relaxed">{p.rank.why}</p>}
-                    {p.summary && <p className="text-[12px] text-zinc-400 leading-relaxed line-clamp-2">{decodeEntities(p.summary)}</p>}
-                  </div>
-                </div>
-
-                {angleOpen[p.id] && (
-                  <textarea
-                    value={angles[p.id] || ''}
-                    onChange={(e) => setAngles((a) => ({ ...a, [p.id]: e.target.value }))}
-                    rows={2}
-                    maxLength={600}
-                    autoFocus
-                    placeholder="Your angle for the writer — what's the real story here?"
-                    aria-label={`Angle for ${decodeEntities(p.title)}`}
-                    className="mt-2.5 w-full resize-none rounded-lg bg-black border border-zinc-800 focus:border-[#D4AF37]/60 focus:outline-none px-3 py-2 text-[12.5px] text-zinc-100 placeholder:text-zinc-600"
+                Top picks
+              </Chip>
+              <Chip
+                size="sm"
+                selected={view === 'stale'}
+                count={stale.length}
+                disabled={!stale.length}
+                onClick={() => setView('stale')}
+                title={`Older than ${STALE_DAYS} days`}
+              >
+                Stale
+              </Chip>
+            </div>
+            <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-2">
+              {ranking ? (
+                <>
+                  <StatusLine
+                    as="span"
+                    tone="busy"
+                    word="Ranking"
+                    detail={`${ranking.scored} scored${ranking.left !== null ? `, ${ranking.left} left` : ''}`}
+                    live
                   />
-                )}
-
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.14em]">
-                  <button
-                    onClick={() => toggle(p.id, 'write')}
-                    aria-pressed={call === 'write'}
-                    className={`px-3 py-1.5 rounded-full border flex items-center gap-1 transition-all ${
-                      call === 'write' ? 'bg-[#D4AF37] border-[#D4AF37] text-black font-bold' : 'border-[#D4AF37]/50 text-[#D4AF37] hover:bg-[#D4AF37]/10'
-                    }`}
+                  <Button
+                    variant="plain"
+                    size="sm"
+                    onClick={() => (stopRanking.current = true)}
+                    icon={<Square aria-hidden className="w-3 h-3 fill-current" />}
+                    title="Stop after the batch that is running"
                   >
-                    <PenLine className="w-3 h-3" /> Write it
-                  </button>
-                  <button
-                    onClick={() => toggle(p.id, 'pass')}
-                    aria-pressed={call === 'pass'}
-                    className={`px-3 py-1.5 rounded-full border flex items-center gap-1 transition-all ${
-                      call === 'pass' ? 'bg-zinc-200 border-zinc-200 text-black font-bold' : 'border-zinc-700 text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    <X className="w-3 h-3" /> Pass
-                  </button>
-                  <button
-                    onClick={() => {
-                      setAngleOpen((o) => ({ ...o, [p.id]: !o[p.id] }));
-                      if (!calls[p.id]) toggle(p.id, 'write');
-                    }}
-                    className={`px-3 py-1.5 rounded-full border flex items-center gap-1 ${
-                      angles[p.id] ? 'border-[#D4AF37]/50 text-[#D4AF37]' : 'border-zinc-800 text-zinc-500 hover:text-zinc-200'
-                    }`}
-                  >
-                    <MessageSquarePlus className="w-3 h-3" /> {angles[p.id] ? 'Angle added' : 'Add angle'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          {visible.length > shown && (
-            <button
-              onClick={() => setShown((s) => s + PAGE)}
-              className="w-full py-2 rounded-lg border border-dashed border-zinc-800 text-[10px] font-mono uppercase tracking-[0.16em] text-zinc-500 hover:text-zinc-200 hover:border-zinc-600"
-            >
-              Show {Math.min(PAGE, visible.length - shown)} more of {visible.length - shown} left
-            </button>
-          )}
-        </div>
-      )}
-
-      {pending.length > 0 && (
-        <div className="sticky bottom-20 lg:bottom-4 z-10 flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-zinc-800 bg-[#0a0a0a]/95 backdrop-blur">
-          <p className="text-[11px] text-zinc-400 pl-1">
-            {sending
-              ? sending
-              : chosen.length
-                ? `${writeCount} to write · ${chosen.length - writeCount} to pass`
-                : `${pending.length} waiting — pick Write it or Pass`}
-          </p>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {stale.length > 0 && (
-              <button
-                onClick={() => passAll(stale)}
-                disabled={Boolean(sending) || stale.every((p) => calls[p.id])}
-                className="px-3 py-1.5 rounded-full border border-zinc-800 text-[10px] font-mono uppercase tracking-[0.14em] text-zinc-500 hover:text-zinc-200 disabled:opacity-30"
-                title={`Pass everything older than ${STALE_DAYS} days that you haven't marked`}
-              >
-                Pass stale ({stale.filter((p) => !calls[p.id]).length})
-              </button>
-            )}
-            <button
-              onClick={() => passAll(view === 'all' ? pending : visible)}
-              disabled={Boolean(sending) || chosen.length === pending.length}
-              className="px-3 py-1.5 rounded-full border border-zinc-800 text-[10px] font-mono uppercase tracking-[0.14em] text-zinc-500 hover:text-zinc-200 disabled:opacity-30"
-              title={view === 'all' ? 'Mark every undecided pitch as a pass' : 'Mark every undecided pitch in this view as a pass'}
-            >
-              Pass the rest
-            </button>
-            <button
-              onClick={send}
-              disabled={!chosen.length || Boolean(sending)}
-              className="px-4 py-1.5 rounded-full bg-[#D4AF37] text-black text-[10px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5 disabled:opacity-30"
-            >
-              {sending ? <LoaderCircle className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Send calls
-            </button>
+                    Stop
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={rank}
+                  disabled={unranked === 0}
+                  icon={<Sparkles aria-hidden className="w-4 h-4" />}
+                  title={
+                    unranked === 0
+                      ? 'Every pending pitch is scored'
+                      : rankModelName
+                        ? `${rankModelName} reads each pitch in your voice, scores it and says why`
+                        : 'Ranking needs Claude or Gemini'
+                  }
+                >
+                  {ranked ? `Rank ${unranked} new` : rankModelName ? `Rank with ${rankModelName}` : 'Rank the pitches'}
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {flash && <p className="text-[12px] text-amber-200/90 leading-relaxed">{flash}</p>}
+        {pending.length > 0 && visible.length === 0 && (
+          <p className="t-body text-muted">
+            {view === 'top' ? `Nothing scored ${TOP_SCORE} or higher yet.` : `Nothing older than ${STALE_DAYS} days.`}
+          </p>
+        )}
 
-      {history.length > 0 && (
-        <div className="pt-1">
-          <button
-            onClick={() => setShowHistory((s) => !s)}
-            className="text-[10px] font-mono uppercase tracking-[0.16em] text-zinc-500 hover:text-zinc-200"
-          >
-            {showHistory ? 'Hide' : 'Show'} recent calls ({history.length})
-          </button>
-          {showHistory && (
-            <ul className="mt-2 space-y-1.5">
-              {history.slice(0, 12).map((p) => (
-                <li key={p.id} className="flex items-start justify-between gap-3 text-[12px]">
-                  <div className="min-w-0">
-                    <p className="text-zinc-300 line-clamp-1">{decodeEntities(p.title)}</p>
-                    {(p.note || p.angle) && (
-                      <p className="text-[11px] text-zinc-500 line-clamp-1">{p.note || `Angle: ${p.angle}`}</p>
+        {page.length > 0 && (
+          <div>
+            <ul className="border-t border-rule-strong">
+              {page.map((p) => {
+                const call = calls[p.id];
+                const when = ago(isoish(p.published_at) || isoish(p.created_at));
+                const title = decodeEntities(p.title);
+                // The last word holds the arrow, so the arrow never wraps alone.
+                const cut = title.lastIndexOf(' ');
+                const lastWord = title.slice(cut + 1);
+                const keepArrow = lastWord.length <= 24;
+                const titleHead = keepArrow ? title.slice(0, cut + 1) : `${title} `;
+                const hasAngle = Boolean(angles[p.id]);
+                return (
+                  <li key={p.id} className="relative border-b border-rule py-3 grid gap-x-5 gap-y-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
+                    {/* The gold bar in the margin marks a story that goes to the writer. */}
+                    {call === 'write' && <span aria-hidden className="absolute -left-2.5 top-0 bottom-0 w-[3px] bg-gold" />}
+
+                    <div className={cx('min-w-0 flex gap-3 transition-opacity duration-150', call === 'pass' && 'opacity-50')}>
+                      {ranked > 0 && (
+                        <div className="w-9 shrink-0 pt-0.5">
+                          {p.rank && (
+                            <span title={`Scored by ${p.rank.provider} ${ago(p.rank.rankedAt)}. A model's estimate, out of 100.`}>
+                              <Stamp
+                                value={p.rank.score}
+                                size="row"
+                                variant="outline"
+                                srLabel={`Rank ${p.rank.score} out of 100, an estimate by ${p.rank.provider}`}
+                              />
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 t-label">
+                          {p.source && <span className="text-gold">{p.source}</span>}
+                          {when && <span className="text-muted">{when}</span>}
+                          {p.rank && p.rank.score >= TOP_SCORE && <Tag tone="gold">Top pick</Tag>}
+                        </p>
+                        <h3 className="mt-1 t-subhead text-ink">
+                          <a
+                            href={p.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block hover:text-gold-light transition-colors duration-150 pointer-coarse:py-3 pointer-coarse:-my-3"
+                          >
+                            {titleHead}
+                            <span className="whitespace-nowrap">
+                              {keepArrow && lastWord}
+                              <ArrowUpRight aria-hidden className="inline-block w-3.5 h-3.5 ml-1 -mt-1 text-faint" />
+                            </span>
+                            <span className="sr-only"> (opens the source)</span>
+                          </a>
+                        </h3>
+                        {p.rank?.why && (
+                          <p className="mt-1 t-meta italic text-gold-light">
+                            <span className="t-label-sm not-italic text-muted mr-1.5">Why</span>
+                            {p.rank.why}
+                          </p>
+                        )}
+                        {p.summary && <p className="mt-1 t-meta text-muted line-clamp-2">{decodeEntities(p.summary)}</p>}
+                      </div>
+                      {p.image_url && (
+                        <img
+                          src={p.image_url}
+                          alt=""
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')}
+                          className="max-sm:hidden w-24 h-16 object-cover shrink-0 mt-0.5"
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex sm:flex-col gap-1.5 sm:self-start">
+                      <div className="flex flex-[2] sm:flex-none gap-1.5">
+                        <CallButton tone="write" pressed={call === 'write'} onClick={() => toggle(p.id, 'write')} icon={<PenLine aria-hidden className="w-3.5 h-3.5" />}>
+                          Write it
+                        </CallButton>
+                        <CallButton tone="pass" pressed={call === 'pass'} onClick={() => toggle(p.id, 'pass')} icon={<X aria-hidden className="w-3.5 h-3.5" />}>
+                          Pass
+                        </CallButton>
+                      </div>
+                      <Button
+                        variant={hasAngle ? 'outline' : 'plain'}
+                        size="sm"
+                        className="flex-1 sm:flex-none sm:w-full max-sm:px-2"
+                        aria-expanded={Boolean(angleOpen[p.id])}
+                        onClick={() => {
+                          setAngleOpen((o) => ({ ...o, [p.id]: !o[p.id] }));
+                          if (!calls[p.id]) toggle(p.id, 'write');
+                        }}
+                        icon={<MessageSquarePlus aria-hidden className="w-3.5 h-3.5" />}
+                      >
+                        {hasAngle ? 'Angle added' : 'Add angle'}
+                      </Button>
+                    </div>
+
+                    {angleOpen[p.id] && (
+                      <Field
+                        as="textarea"
+                        className="sm:col-span-2"
+                        label="Your angle for the writer"
+                        counter={`${(angles[p.id] || '').length} / ${ANGLE_MAX}`}
+                        value={angles[p.id] || ''}
+                        onChange={(e) => setAngles((a) => ({ ...a, [p.id]: e.target.value }))}
+                        rows={2}
+                        maxLength={ANGLE_MAX}
+                        autoFocus
+                        placeholder="What is the real story here?"
+                        aria-label={`Angle for ${title}`}
+                      />
                     )}
-                  </div>
-                  <span className="shrink-0 flex items-center gap-1.5 text-[9px] font-mono uppercase tracking-[0.14em]">
-                    {p.status === 'written' && p.postEditUrls[0] ? (
-                      <a href={p.postEditUrls[0]} target="_blank" rel="noreferrer" className="text-emerald-400 hover:underline flex items-center gap-1">
-                        <Check className="w-3 h-3" /> Drafted
-                      </a>
-                    ) : (
-                      <span className={p.status === 'approved' ? 'text-[#D4AF37]' : 'text-zinc-500'}>{STATUS_LABEL[p.status]}</span>
-                    )}
-                  </span>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
-          )}
-        </div>
-      )}
-    </motion.div>
+            {visible.length > shown && (
+              <Button variant="plain" block className="mt-3" onClick={() => setShown((s) => s + PAGE)}>
+                Show {Math.min(PAGE, visible.length - shown)} more of {visible.length - shown} left
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* The calls go out together. The bar stays in reach above the phone tab bar. */}
+        {pending.length > 0 && (
+          <div className="sticky z-10 bottom-[calc(var(--hub-tabbar)+0.5rem)] flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-surface border border-rule-gold shadow-lift px-3 py-2">
+            <p className="t-body text-ink" role="status">
+              {sending
+                ? sending
+                : chosen.length
+                  ? `${writeCount} to write · ${chosen.length - writeCount} to pass`
+                  : `${pending.length} waiting. Pick Write it or Pass.`}
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5 max-sm:w-full">
+              {stale.length > 0 && (
+                <Button
+                  variant="plain"
+                  size="sm"
+                  className="max-sm:flex-1 max-sm:px-2"
+                  onClick={() => passAll(stale)}
+                  disabled={Boolean(sending) || stale.every((p) => calls[p.id])}
+                  title={`Pass everything older than ${STALE_DAYS} days that you have not marked`}
+                >
+                  Pass stale ({stale.filter((p) => !calls[p.id]).length})
+                </Button>
+              )}
+              <Button
+                variant="plain"
+                size="sm"
+                className="max-sm:flex-1 max-sm:px-2"
+                onClick={() => passAll(view === 'all' ? pending : visible)}
+                disabled={Boolean(sending) || chosen.length === pending.length}
+                title={view === 'all' ? 'Mark every undecided pitch as a pass' : 'Mark every undecided pitch in this view as a pass'}
+              >
+                Pass the rest
+              </Button>
+              <Button
+                variant="gold"
+                size="sm"
+                className="max-sm:flex-1 max-sm:px-2"
+                onClick={send}
+                disabled={!chosen.length}
+                loading={Boolean(sending)}
+                icon={<Send aria-hidden className="w-4 h-4" />}
+              >
+                Send calls
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {flash && <StatusLine tone={flash.tone} word={flash.word} detail={<EnvText text={flash.text} />} live />}
+
+        {history.length > 0 && (
+          <div>
+            <Button variant="plain" size="sm" aria-expanded={showHistory} onClick={() => setShowHistory((s) => !s)}>
+              {showHistory ? 'Hide' : 'Show'} recent calls ({history.length})
+            </Button>
+            {showHistory && (
+              <ul className="mt-3 border-t border-rule">
+                {history.slice(0, 12).map((p) => (
+                  <li key={p.id} className="flex items-start justify-between gap-4 py-2 border-b border-rule">
+                    <div className="min-w-0">
+                      <p className="t-body text-ink line-clamp-1">{decodeEntities(p.title)}</p>
+                      {(p.note || p.angle) && <p className="t-meta text-muted line-clamp-1">{p.note || `Angle: ${p.angle}`}</p>}
+                    </div>
+                    <span className="shrink-0 pt-0.5">
+                      {p.status === 'written' && p.postEditUrls[0] ? (
+                        <a
+                          href={p.postEditUrls[0]}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 t-label text-ok underline decoration-1 underline-offset-[3px] decoration-current/40 hover:decoration-current pointer-coarse:min-h-11"
+                        >
+                          <Check aria-hidden className="w-3.5 h-3.5" /> Drafted: open
+                        </a>
+                      ) : (
+                        <Tag tone={p.status === 'approved' ? 'gold' : p.status === 'written' ? 'ok' : 'plain'}>{STATUS_LABEL[p.status]}</Tag>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+    </Panel>
   );
-};
+}

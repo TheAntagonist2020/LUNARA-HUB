@@ -249,7 +249,7 @@ Film Details:
 - Star Rating: ${p.rating ? `${p.rating}/5 Stars` : "Not rated"}
 - Film Journal Notes/Review Snippet: ${p.journalNotes || "General film coverage and review."}
 - Tone Strategy: ${p.tone || "Cinephile Editorial"}
-- LUNARA FILM Website Link: ${p.articleUrl || "https://lunarafilm.com/reviews/latest"}
+- LUNARA FILM Website Link: ${p.articleUrl || "none given. Do not put any link in the copy."}
 - Target Platforms requested: ${(p.targetPlatforms || ["Twitter/X", "Instagram", "Letterboxd", "TikTok"]).join(", ")}
 
 Generate tailored posts with:
@@ -281,17 +281,31 @@ function validateKeys(obj: any, keys: string[]) {
   return obj;
 }
 
+// Offline copy when no model answers. It uses only what the caller gave:
+// no rating means no rating line, no link means no link. It does not score
+// itself: engagementScore and engagementAdvice are null, because nothing
+// measured them. The client must hide both when they are null.
 function templateSocial(p: SocialParams) {
   const title = p.filmTitle || "Untitled Film";
-  const notes = p.journalNotes || "A film worth your attention.";
-  const rating = p.rating || 4.5;
-  const url = p.articleUrl || "https://lunarafilm.com/reviews/latest";
-  const stars = "★".repeat(Math.max(1, Math.min(5, Math.round(rating))));
+  const notes = p.journalNotes || "";
+  const rating = typeof p.rating === "number" && p.rating > 0 ? p.rating : null;
+  const url = p.articleUrl || "";
+  const stars = rating ? "★".repeat(Math.max(1, Math.min(5, Math.round(rating)))) : "";
+  const cut = (text: string, max: number) => `${text.slice(0, max)}${text.length > max ? "…" : ""}`;
+  const lines = (...parts: Array<string | false | null>) => parts.filter(Boolean).join("\n\n");
   return {
-    twitterCopy: `${title}${p.director ? ` (dir. ${p.director})` : ""} — the LUNARA FILM verdict: ${notes.slice(0, 140)}${notes.length > 140 ? "…" : ""}\n\nFull essay: ${url}`,
-    instagramCaption: `🎬 LUNARA FILM REVIEW: ${title.toUpperCase()}\n\n${notes}\n\nRating: ${rating}/5 ${stars}\n\nLink in bio for the full deep dive.`,
-    letterboxdReview: `${stars} — "${notes.slice(0, 180)}${notes.length > 180 ? "…" : ""}" — LUNARA FILM Review.`,
-    tikTokScript: `Hook: "Why ${title} deserves your next movie night."\nOn-screen text: LUNARA FILM Review — ${rating}/5\nVisual cue: Poster pan + key still frames\nAudio cue: Atmospheric cinematic bass`,
+    twitterCopy: lines(
+      `${title}${p.director ? ` (dir. ${p.director})` : ""}${notes ? ` — the LUNARA FILM verdict: ${cut(notes, 140)}` : " — on LUNARA FILM."}`,
+      url && `Full essay: ${url}`,
+    ),
+    instagramCaption: lines(
+      `🎬 LUNARA FILM REVIEW: ${title.toUpperCase()}`,
+      notes,
+      rating !== null && `Rating: ${rating}/5 ${stars}`,
+      "Link in bio for the full deep dive.",
+    ),
+    letterboxdReview: `${stars ? `${stars} — ` : ""}${notes ? `"${cut(notes, 180)}" — ` : ""}LUNARA FILM Review.`,
+    tikTokScript: `Hook: "Why ${title} deserves your next movie night."\nOn-screen text: LUNARA FILM Review${rating !== null ? ` — ${rating}/5` : ""}\nVisual cue: Poster pan + key still frames\nAudio cue: Atmospheric cinematic bass`,
     hashtags: [
       "#LunaraFilm",
       "#MovieReview",
@@ -299,8 +313,8 @@ function templateSocial(p: SocialParams) {
       "#FilmTwitter",
       `#${title.replace(/[^a-zA-Z0-9]/g, "")}`,
     ],
-    engagementScore: 88,
-    engagementAdvice: "Post at 6:00 PM local time with a high-contrast still for peak cinephile engagement.",
+    engagementScore: null,
+    engagementAdvice: null,
   };
 }
 
@@ -387,7 +401,7 @@ function templatePolish(p: PolishParams) {
   const draft = (p.draftText || "").trim();
   return {
     concise: draft.length > 140 ? `${draft.slice(0, 137)}…` : draft,
-    editorial: `LUNARA ANALYSIS: ${draft}`,
+    editorial: `LUNARA FILM ANALYSIS: ${draft}`,
     provocative: `HOT TAKE: ${draft} — agree, or meet us in the replies?`,
   };
 }
@@ -559,7 +573,9 @@ function mapWpPostToJournalEntry(post: any, postType: string) {
     // No featured image means no poster — the UI shows an honest blank, never
     // a stock photo standing in for key art.
     posterUrl: featuredMedia || "",
-    rating: 4.5,
+    // The site feed carries no score and no director. Send null and "" so
+    // the client can leave them out. Never a default number.
+    rating: null,
     reviewText,
     tags: terms.length ? terms : ["lunarafilm.com"],
     status: "logged",
@@ -2673,7 +2689,7 @@ async function startServer() {
       // nothing hub-like answered — some other app owns the port
     }
     if (alreadyHub) {
-      console.log(`LUNARA Hub is already running — open http://localhost:${PORT}`);
+      console.log(`LUNARA FILM Hub is already running — open http://localhost:${PORT}`);
       console.log(
         `(To launch a NEW build, stop the old copy first: close the "LUNARA Hub" window, or run: npm run update)`
       );

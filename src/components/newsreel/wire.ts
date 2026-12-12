@@ -61,3 +61,29 @@ export function saveJson(key: string, value: unknown) {
     // storage unavailable — the session still works, it just won't remember
   }
 }
+
+// "55m ago" or "Just now". Empty when the feed gave no date.
+export function agoLabel(iso: string | null, now = Date.now()): string {
+  const when = timeAgo(iso, now);
+  if (!when) return '';
+  return when === 'just now' ? 'Just now' : `${when} ago`;
+}
+
+// The two image classes, said in words. Official art may go on a social
+// post. An outlet's feed photo is display only. Both keep their credit.
+export interface ArtCredit {
+  official: boolean;
+  /** The class word: "Official art" or "Outlet photo". */
+  label: string;
+  /** Who to credit. */
+  credit: string;
+  /** What the Hub may do with it. */
+  rule: string;
+}
+
+export function artCredit(story: NewsStory): ArtCredit | null {
+  if (!story.image) return null;
+  return story.image.official
+    ? { official: true, label: 'Official art', credit: story.image.credit, rule: 'can go on a post' }
+    : { official: false, label: 'Outlet photo', credit: story.image.credit, rule: 'display only' };
+}

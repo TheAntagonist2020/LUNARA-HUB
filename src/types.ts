@@ -115,12 +115,21 @@ export interface LunaraProvenance {
 }
 
 export interface FilmJournalEntry {
+  // The id tells where an entry came from (see entryOrigin in src/data/sample.ts):
+  //   wp-{postType}-{n}   synced from the site
+  //   film-{1..6 digits}  bundled sample data
+  //   film-{timestamp}    made in the Hub, kept in this browser only
   id: string;
   title: string;
+  // Empty for entries synced from the site: the site feed has no director field.
+  // Hide "Directed by" when this is empty.
   director: string;
   year: number;
   posterUrl: string;
-  rating: number; // 0.5 to 5
+  // 0.5 to 5, or null when nobody gave a score. Entries synced from the site
+  // arrive with null: the server does not invent a rating. Show a score only
+  // when this is a number (see hasRating in src/data/sample.ts).
+  rating: number | null;
   reviewText: string;
   favoriteQuote?: string;
   tags: string[];
@@ -160,4 +169,39 @@ export interface LiveActivity {
   filmTitle: string;
   postSnippet: string;
   engagementDelta: number;
+}
+
+// ── Hub state shared by the shell (shapes mirror GET /api/health) ───────────
+
+export type AiProviderName = 'claude' | 'gemini' | 'template';
+
+export interface HubHealth {
+  status: string;
+  timestamp: string;
+  // The order the server tries providers in. The first one is the active one.
+  // ['template'] alone means no model is reachable.
+  aiProviderOrder: AiProviderName[];
+  integrations: {
+    claudeCli: boolean;
+    geminiKey: boolean;
+    geminiKeyProblem: string | null;
+    typefullyKey: boolean;
+    bufferKey: boolean;
+    tmdbKey: boolean;
+    wordpressSite: string;
+    wordpressWrite: boolean;
+    pitchInbox: boolean;
+  };
+  newsreel: { newsFeeds: number; trailerChannels: number };
+}
+
+// State of the journal sync with the site.
+//   idle     no sync has run in this session
+//   syncing  a sync is running
+//   ok       the last sync worked; `at` is when
+//   failed   the last sync failed; `error` is the server's text
+export interface SiteSync {
+  state: 'idle' | 'syncing' | 'ok' | 'failed';
+  at: Date | null;
+  error: string | null;
 }
