@@ -1,6 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Plus, RefreshCw, Search } from 'lucide-react';
 import { FilmJournalEntry } from '../types';
-import { Star, Sparkles, Plus, Search, Tag, ExternalLink, Film, Trash2, Edit3, Quote, BookOpen, Sliders, Video, Cpu, ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
+import { useHub, useHubHealth } from '../data/hub';
+import { hasRating, isSampleId } from '../data/sample';
+import { Button, Chip, EmptyState, Field, Kicker, ScreenTitle, StatusLine } from './ui';
+import type { ScreenCount } from './ui';
+import { EntryRow } from './journal/EntryRow';
+import { EntrySheet } from './journal/EntrySheet';
+import { PAGE_SIZE, entryKind, kindFilterWord, monthKey, monthName, scrollBehavior, sortKinds } from './journal/parts';
+
+// The Journal: every entry the Hub holds, as a dated wire. Newest first,
+// grouped by month, one page at a time. The headline of a row opens the
+// sheet of the entry. The Hub shows a value only when the entry has it.
 
 interface FilmJournalProps {
   entries: FilmJournalEntry[];
@@ -11,21 +22,34 @@ interface FilmJournalProps {
   onSyncFromWordPress?: () => Promise<number>;
 }
 
-export const FilmJournal: React.FC<FilmJournalProps> = ({
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+
+// A short chip ("All", "5") is still 44px wide on a touch screen.
+const CHIP = 'pointer-coarse:min-w-11 justify-center';
+
+export function FilmJournal({
   entries,
   onOpenNewJournal,
   onEditJournal,
   onDeleteJournal,
   onSelectJournalForAI,
   onSyncFromWordPress,
-}) => {
+}: FilmJournalProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string | 'all'>('all');
   const [selectedSection, setSelectedSection] = useState<string | 'all'>('all');
+  const [selectedKind, setSelectedKind] = useState<string | 'all'>('all');
   const [minRating, setMinRating] = useState<number>(0);
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'done' | 'error'>('idle');
   const [syncMessage, setSyncMessage] = useState<string>('');
+  const [page, setPage] = useState(1);
+  const wireRef = useRef<HTMLDivElement>(null);
+
+  const { sync } = useHub();
+  const { health } = useHubHealth();
+  const site = health?.integrations.wordpressSite || null;
+  const siteName = site || 'the site';
 
   const handleWordPressSync = async () => {
     if (!onSyncFromWordPress || syncState === 'syncing') return;
@@ -34,318 +58,373 @@ export const FilmJournal: React.FC<FilmJournalProps> = ({
     try {
       const added = await onSyncFromWordPress();
       setSyncState('done');
-      setSyncMessage(added > 0 ? `${added} new from lunarafilm.com` : 'Journal already up to date');
+      setSyncMessage(added > 0 ? `${added} new from ${siteName}.` : 'Nothing new. The journal is up to date.');
     } catch (err: any) {
       setSyncState('error');
       setSyncMessage(err.message || 'Sync failed');
     }
   };
 
-  // Extract all unique tags & sections
-  const allTags = Array.from(new Set(entries.flatMap((e) => e.tags || [])));
-  const allSections = Array.from(new Set(entries.map((e) => e.section).filter(Boolean)));
+  // Newest first, by the day of the post or the day watched. The sort is
+  // stable, so entries of one day keep the order the site gave them.
+  const sorted = useMemo(
+    () => [...entries].sort((a, b) => (b.dateWatched || '').localeCompare(a.dateWatched || '')),
+    [entries],
+  );
 
-  // Filter entries
-  const filteredEntries = entries.filter((entry) => {
-    const matchesSearch =
-      searchQuery === '' ||
-      entry.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      entry.director.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      entry.reviewText.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesTag = selectedTag === 'all' || entry.tags?.includes(selectedTag);
-    const matchesSection = selectedSection === 'all' || entry.section === selectedSection;
-    const matchesRating = entry.rating >= minRating;
-    return matchesSearch && matchesTag && matchesSection && matchesRating;
-  });
+  // What the filters can offer. Each one comes from the entries on hand.
+  const { kinds, kindCount, tagCount, allTags, allSections, anyRated } = useMemo(() => {
+    const kindCount = new Map<string, number>();
+    const tagCount = new Map<string, number>();
+    const sections = new Set<string>();
+    let anyRated = false;
+    for (const entry of entries) {
+      const kind = entryKind(entry);
+      kindCount.set(kind, (kindCount.get(kind) || 0) + 1);
+      for (const tag of entry.tags || []) if (tag) tagCount.set(tag, (tagCount.get(tag) || 0) + 1);
+      if (entry.section) sections.add(entry.section);
+      if (hasRating(entry)) anyRated = true;
+    }
+    const allTags = [...tagCount.keys()].sort((a, b) => (tagCount.get(b) || 0) - (tagCount.get(a) || 0) || a.localeCompare(b));
+    return { kinds: sortKinds([...kindCount.keys()]), kindCount, tagCount, allTags, allSections: [...sections].sort(), anyRated };
+  }, [entries]);
+
+  // A filter value that no entry has any more counts as "all".
+  const kind = kinds.includes(selectedKind) ? selectedKind : 'all';
+  const tag = allTags.includes(selectedTag) ? selectedTag : 'all';
+  const section = allSections.includes(selectedSection) ? selectedSection : 'all';
+  const rating = anyRated ? minRating : 0;
+  const query = searchQuery.trim().toLowerCase();
+  const filtering = query !== '' || kind !== 'all' || tag !== 'all' || section !== 'all' || rating > 0;
+
+  const filteredEntries = useMemo(
+    () =>
+      sorted.filter((entry) => {
+        const matchesSearch =
+          query === '' ||
+          entry.title.toLowerCase().includes(query) ||
+          (entry.director || '').toLowerCase().includes(query) ||
+          (entry.reviewText || '').toLowerCase().includes(query) ||
+          (entry.tags || []).some((t) => t.toLowerCase().includes(query));
+        const matchesKind = kind === 'all' || entryKind(entry) === kind;
+        const matchesTag = tag === 'all' || entry.tags?.includes(tag);
+        const matchesSection = section === 'all' || entry.section === section;
+        // An entry with no score never passes a score filter.
+        const matchesRating = rating === 0 || (hasRating(entry) && entry.rating >= rating);
+        return matchesSearch && matchesKind && matchesTag && matchesSection && matchesRating;
+      }),
+    [sorted, query, kind, tag, section, rating],
+  );
+
+  // One page of the wire.
+  const pageCount = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const first = (currentPage - 1) * PAGE_SIZE;
+  const pageEntries = filteredEntries.slice(first, first + PAGE_SIZE);
+  const showLead = currentPage === 1 && !filtering;
+
+  // A changed filter starts again at page 1.
+  useEffect(() => {
+    setPage(1);
+  }, [query, kind, tag, section, rating]);
+
+  const goToPage = (next: number) => {
+    setPage(Math.min(Math.max(1, next), pageCount));
+    requestAnimationFrame(() => (wireRef.current as HTMLDivElement | null)?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }));
+  };
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setSelectedKind('all');
+    setSelectedTag('all');
+    setSelectedSection('all');
+    setMinRating(0);
+  };
+
+  // The rows of the page, in month groups. A count is the month's whole
+  // count in the list, not the part on this page.
+  const monthTotals = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const entry of filteredEntries) {
+      const key = monthKey(entry.dateWatched);
+      totals.set(key, (totals.get(key) || 0) + 1);
+    }
+    return totals;
+  }, [filteredEntries]);
+
+  const groups: Array<{ key: string; entries: FilmJournalEntry[] }> = [];
+  for (const entry of pageEntries) {
+    const key = monthKey(entry.dateWatched);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) last.entries.push(entry);
+    else groups.push({ key, entries: [entry] });
+  }
+  // A month that began on the page before.
+  const continuedKey = first > 0 && pageEntries.length > 0 ? monthKey(filteredEntries[first - 1].dateWatched) : null;
+  const pageHasArt = pageEntries.some((entry, i) => entry.posterUrl && !(showLead && i === 0));
+
+  // Counts for the title card. Sample entries are never counted.
+  const realEntries = entries.filter((entry) => !isSampleId(entry.id));
+  const realKinds = kinds.filter((k) => k !== 'sample');
+  const counts: ScreenCount[] = [{ value: realEntries.length > 0 ? realEntries.length : null, label: plural(realEntries.length, 'entry', 'entries') }];
+  if (realKinds.length > 1) {
+    for (const k of realKinds) {
+      const n = kindCount.get(k) || 0;
+      counts.push({
+        value: n,
+        label:
+          k === 'review' ? plural(n, 'review', 'reviews') : k === 'journal' ? plural(n, 'journal post', 'journal posts') : k === 'local' ? 'made here' : kindFilterWord(k).toLowerCase(),
+      });
+    }
+  }
+  const onlySamples = entries.length > 0 && realEntries.length === 0;
+
+  const openEntry = expandedEntryId ? entries.find((entry) => entry.id === expandedEntryId) || null : null;
+  const busy = syncState === 'syncing' || sync.state === 'syncing';
 
   return (
-    <div className="space-y-6 animate-fadeIn">
-      
-      {/* Top Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#0a0a0a] p-6 rounded-xl border border-zinc-800 shadow-2xl">
-        <div>
-          <div className="flex items-center gap-2 mb-1.5">
-            <BookOpen className="w-4 h-4 text-[#D4AF37]" />
-            <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#D4AF37] bg-[#D4AF37]/10 px-2 py-0.5 rounded border border-[#D4AF37]/30">
-              LUNARA JOURNAL CONTROL PLANE
-            </span>
-          </div>
-          <h2 className="font-serif italic text-2xl md:text-3xl font-bold text-zinc-100">
-            The Lunara Journal
-          </h2>
-          <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-            Critical film editorial notebook, signal notes, essay overrides, and trailer metadata. Directly synchronized with Gemini AI synthesis.
-          </p>
-        </div>
-
-        <div className="flex flex-col items-start md:items-end gap-2 self-start md:self-auto">
-          <div className="flex items-center gap-2">
+    <div className="space-y-stack animate-fade-in">
+      <ScreenTitle
+        label={site ? `${site} · Journal` : 'Journal'}
+        title="The Journal"
+        em={kinds.some((k) => k !== 'sample' && k !== 'local') ? 'on the site' : undefined}
+        counts={counts}
+        lede={
+          onlySamples
+            ? 'These entries are bundled samples. Sync with the site to load the published reviews and journal posts.'
+            : `Reviews and journal posts published on ${siteName}, newest first. An entry made here stays in this browser.`
+        }
+        actions={
+          <>
             {onSyncFromWordPress && (
-              <button
+              <Button
+                variant="plain"
+                icon={<RefreshCw aria-hidden className="w-4 h-4" />}
+                loading={busy}
+                loadingLabel="Syncing"
                 onClick={handleWordPressSync}
-                disabled={syncState === 'syncing'}
-                title="Pull published posts from your live WordPress site"
-                className="flex items-center gap-2 px-4 py-2.5 border border-zinc-700 text-zinc-300 uppercase text-[10px] tracking-[0.2em] font-bold hover:border-[#D4AF37] hover:text-[#D4AF37] transition-all rounded shadow-md"
+                title={`Read the published posts from ${siteName}`}
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-                {syncState === 'syncing' ? 'Syncing…' : 'Sync lunarafilm.com'}
-              </button>
+                Sync with the site
+              </Button>
             )}
-            <button
-              onClick={onOpenNewJournal}
-              className="flex items-center gap-2 px-5 py-2.5 border border-[#D4AF37] text-[#D4AF37] uppercase text-[10px] tracking-[0.2em] font-bold hover:bg-[#D4AF37] hover:text-black transition-all rounded shadow-md"
-            >
-              <Plus className="w-4 h-4 stroke-[2.5]" />
-              + New Journal Entry
-            </button>
-          </div>
-          {syncMessage && (
-            <span className={`text-[10px] font-mono ${syncState === 'error' ? 'text-rose-400' : 'text-emerald-400'}`}>
-              {syncMessage}
-            </span>
-          )}
-        </div>
-      </div>
+            <Button icon={<Plus aria-hidden className="w-4 h-4" />} onClick={onOpenNewJournal}>
+              New entry
+            </Button>
+          </>
+        }
+      />
 
-      {/* Filter Bar */}
-      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 bg-[#0a0a0a]/90 p-4 rounded-xl border border-zinc-800">
-        
-        {/* Search */}
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search title, director, signal notes..."
-            className="w-full bg-[#050505] border border-zinc-800 rounded pl-9 pr-4 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-[#D4AF37]"
-          />
-        </div>
+      {/* The result of the last sync from this screen, or the reason the shell's sync failed. */}
+      {syncState === 'done' && syncMessage && <StatusLine live tone="ok" word="Synced" detail={syncMessage} />}
+      {syncState === 'error' && <StatusLine live tone="error" word="Sync failed" detail={syncMessage} />}
+      {syncState === 'idle' && sync.state === 'failed' && (
+        <StatusLine tone="error" word="Sync failed" detail={sync.error || 'The site did not answer.'} />
+      )}
 
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Section Filter */}
-          <div className="flex items-center gap-1 bg-[#050505] p-1 rounded border border-zinc-800 text-xs">
-            <span className="text-zinc-500 font-mono text-[9px] px-2 uppercase">SECTION:</span>
-            <button
-              onClick={() => setSelectedSection('all')}
-              className={`px-2 py-0.5 rounded text-[11px] ${selectedSection === 'all' ? 'bg-zinc-800 text-[#D4AF37] font-bold' : 'text-zinc-400 hover:text-zinc-200'}`}
-            >
-              All
-            </button>
-            <button
-              onClick={() => setSelectedSection('Signal')}
-              className={`px-2 py-0.5 rounded text-[11px] ${selectedSection === 'Signal' ? 'bg-zinc-800 text-[#D4AF37] font-bold' : 'text-zinc-400 hover:text-zinc-200'}`}
-            >
-              Signal
-            </button>
-            <button
-              onClick={() => setSelectedSection('Awards Season')}
-              className={`px-2 py-0.5 rounded text-[11px] ${selectedSection === 'Awards Season' ? 'bg-zinc-800 text-[#D4AF37] font-bold' : 'text-zinc-400 hover:text-zinc-200'}`}
-            >
-              Awards
-            </button>
-            <button
-              onClick={() => setSelectedSection('Casting & Production')}
-              className={`px-2 py-0.5 rounded text-[11px] ${selectedSection === 'Casting & Production' ? 'bg-zinc-800 text-[#D4AF37] font-bold' : 'text-zinc-400 hover:text-zinc-200'}`}
-            >
-              Casting
-            </button>
-          </div>
-
-          {/* Rating Filter */}
-          <div className="flex items-center gap-1 bg-[#050505] p-1 rounded border border-zinc-800 text-xs">
-            <span className="text-zinc-500 font-mono text-[9px] px-2 uppercase">RATING:</span>
-            <button
-              onClick={() => setMinRating(0)}
-              className={`px-2 py-0.5 rounded text-[11px] ${minRating === 0 ? 'bg-zinc-800 text-[#D4AF37] font-bold' : 'text-zinc-400'}`}
-            >
-              All
-            </button>
-            <button
-              onClick={() => setMinRating(4)}
-              className={`px-2 py-0.5 rounded text-[11px] ${minRating === 4 ? 'bg-zinc-800 text-[#D4AF37] font-bold' : 'text-zinc-400'}`}
-            >
-              ★ 4.0+
-            </button>
-            <button
-              onClick={() => setMinRating(5)}
-              className={`px-2 py-0.5 rounded text-[11px] ${minRating === 5 ? 'bg-zinc-800 text-[#D4AF37] font-bold' : 'text-zinc-400'}`}
-            >
-              ★ 5.0
-            </button>
-          </div>
-
-        </div>
-
-      </div>
-
-      {/* Film Entries Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filteredEntries.map((entry) => {
-          const isExpanded = expandedEntryId === entry.id;
-
-          return (
-            <div
-              key={entry.id}
-              className="bg-[#0a0a0a] rounded-xl border border-zinc-800 hover:border-[#D4AF37]/50 transition-all overflow-hidden flex flex-col justify-between group shadow-xl"
-            >
-              {/* Poster Header */}
-              <div className="relative h-64 overflow-hidden">
-                {entry.posterUrl ? (
-                  <img
-                    src={entry.posterUrl}
-                    alt={entry.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 opacity-90"
-                  />
-                ) : (
-                  <div className="w-full h-full bg-[#050505] flex items-center justify-center">
-                    <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-zinc-600">No key art yet</span>
-                  </div>
-                )}
-                <div className="absolute inset-0 bg-gradient-to-t from-[#0a0a0a] via-[#0a0a0a]/50 to-transparent" />
-
-                {/* Section Badge */}
-                <div className="absolute top-3 left-3 bg-[#050505]/90 backdrop-blur-md px-2.5 py-1 rounded border border-zinc-700/80 flex items-center gap-1.5 text-zinc-300 font-mono text-[10px] uppercase tracking-wider">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#D4AF37]" />
-                  <span>{entry.section || 'Journal Signal'}</span>
-                </div>
-
-                {/* Star Rating Overlay */}
-                <div className="absolute top-3 right-3 bg-[#050505]/90 backdrop-blur-md px-3 py-1 rounded border border-[#D4AF37]/40 flex items-center gap-1.5 text-[#D4AF37] font-bold text-xs shadow-lg">
-                  <Star className="w-3.5 h-3.5 fill-[#D4AF37] text-[#D4AF37]" />
-                  <span>{entry.rating.toFixed(1)}</span>
-                </div>
-
-                {/* Title & Director */}
-                <div className="absolute bottom-3 left-4 right-4 space-y-1">
-                  <h3 className="font-serif italic font-bold text-xl text-zinc-100 leading-snug">
-                    {entry.title}
-                  </h3>
-                  <p className="text-xs text-zinc-400">
-                    Directed by <strong className="text-zinc-200 font-normal">{entry.director}</strong> ({entry.year})
-                  </p>
-                </div>
-              </div>
-
-              {/* Entry Content Body */}
-              <div className="p-5 space-y-4 flex-1 flex flex-col justify-between">
-                
-                {/* Quote */}
-                {entry.favoriteQuote && (
-                  <div className="p-3 rounded bg-[#050505] border border-zinc-800/80 flex items-start gap-2.5 text-xs italic text-zinc-300">
-                    <Quote className="w-3.5 h-3.5 text-[#D4AF37] shrink-0 mt-0.5" />
-                    <span>"{entry.favoriteQuote}"</span>
-                  </div>
-                )}
-
-                {/* Review Text */}
-                <p className="text-xs text-zinc-300 leading-relaxed font-serif">
-                  {entry.reviewText}
-                </p>
-
-                {/* Tags */}
-                {entry.tags && entry.tags.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {entry.tags.map((tag, idx) => (
-                      <span
-                        key={idx}
-                        className="text-[9px] font-mono uppercase px-2 py-0.5 rounded bg-[#050505] text-zinc-400 border border-zinc-800"
-                      >
-                        #{tag}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {/* Expandable CMS Details Drawer */}
-                <div className="pt-2">
-                  <button
-                    onClick={() => setExpandedEntryId(isExpanded ? null : entry.id)}
-                    className="w-full flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-400 hover:text-[#D4AF37] py-1.5 px-2 bg-[#050505] rounded border border-zinc-800 transition-all"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Sliders className="w-3 h-3 text-[#D4AF37]" />
-                      Lunara Editorial Control Plane
-                    </span>
-                    {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  </button>
-
-                  {isExpanded && (
-                    <div className="mt-2 p-3 bg-[#050505] rounded border border-zinc-800 text-[11px] space-y-2 font-mono text-zinc-300 animate-fadeIn">
-                      <div className="flex justify-between border-b border-zinc-800 pb-1">
-                        <span className="text-zinc-500 uppercase text-[9px]">Signal Kicker:</span>
-                        <span className="text-[#D4AF37]">{entry.signalOverrides?.signalContextKicker || 'SIGNAL NOTE'}</span>
-                      </div>
-                      <div className="flex justify-between border-b border-zinc-800 pb-1">
-                        <span className="text-zinc-500 uppercase text-[9px]">CTA Label:</span>
-                        <span>{entry.signalOverrides?.journalCtaLabel || 'Read Full Essay'}</span>
-                      </div>
-                      {entry.trailerInfo?.trailerUrl && (
-                        <div className="flex justify-between border-b border-zinc-800 pb-1">
-                          <span className="text-zinc-500 uppercase text-[9px]">Trailer Credit:</span>
-                          <span className="text-sky-400 truncate max-w-[150px]">{entry.trailerInfo.sourceCredit || 'Official Trailer'}</span>
-                        </div>
-                      )}
-                      <div className="flex justify-between pt-1">
-                        <span className="text-zinc-500 uppercase text-[9px]">AI Model:</span>
-                        <span className="text-emerald-400">{entry.provenance?.model || 'gemini-2.5-flash'}</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Action Toolbar */}
-                <div className="pt-3 border-t border-zinc-800/80 space-y-3">
-                  <div className="flex items-center justify-between text-xs text-zinc-400">
-                    <span className="font-mono text-[10px]">Logged: {entry.dateWatched}</span>
-                    {entry.articleUrl && (
-                      <a
-                        href={entry.articleUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[#D4AF37] hover:underline flex items-center gap-1 text-[11px]"
-                      >
-                        Lunara Journal <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <button
-                      onClick={() => onSelectJournalForAI(entry)}
-                      className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded bg-zinc-800 hover:bg-[#D4AF37] hover:text-black text-zinc-200 font-mono uppercase text-[10px] tracking-wider transition-all shadow-md"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
-                      Synthesize Campaign
-                    </button>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => onEditJournal(entry)}
-                        title="Edit journal entry"
-                        className="p-2 rounded bg-[#050505] border border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-700"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => onDeleteJournal(entry.id)}
-                        title="Delete journal entry"
-                        className="p-2 rounded bg-[#050505] border border-zinc-800 text-zinc-400 hover:text-rose-400 hover:border-rose-900/50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                </div>
-
-              </div>
+      {entries.length === 0 ? (
+        busy ? (
+          <StatusLine live tone="busy" word="Syncing" detail={`Reading the published posts from ${siteName}.`} />
+        ) : (
+          <EmptyState
+            label="No entries"
+            title="The journal is empty here."
+            action={onSyncFromWordPress ? <Button onClick={handleWordPressSync}>Sync with the site</Button> : undefined}
+          >
+            <p>Sync with the site to load the published posts. New entry adds one by hand.</p>
+          </EmptyState>
+        )
+      ) : (
+        <>
+          {/* Filters. Each control shows only when the entries give it something to do. */}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+            <div className="relative w-full md:w-80">
+              <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-faint" />
+              <Field
+                dense
+                hideLabel
+                label="Search the journal"
+                type="search"
+                value={searchQuery}
+                onChange={(e: any) => setSearchQuery(e.target.value)}
+                placeholder="Search titles, text and tags"
+                controlClassName="pl-8"
+              />
             </div>
-          );
-        })}
-      </div>
 
+            {kinds.length > 1 && (
+              <div role="group" aria-label="Kind of entry" className="flex flex-wrap items-center gap-1.5">
+                <Kicker as="span" size="sm" tone="muted" className="mr-1">
+                  Show
+                </Kicker>
+                <Chip size="sm" className={CHIP} selected={kind === 'all'} count={entries.length} onClick={() => setSelectedKind('all')}>
+                  All
+                </Chip>
+                {kinds.map((k) => (
+                  <Chip key={k} size="sm" className={CHIP} selected={kind === k} count={kindCount.get(k)} onClick={() => setSelectedKind(k)}>
+                    {kindFilterWord(k)}
+                  </Chip>
+                ))}
+              </div>
+            )}
+
+            {allSections.length > 0 && (
+              <div role="group" aria-label="Section" className="flex flex-wrap items-center gap-1.5">
+                <Kicker as="span" size="sm" tone="muted" className="mr-1">
+                  Section
+                </Kicker>
+                <Chip size="sm" className={CHIP} selected={section === 'all'} onClick={() => setSelectedSection('all')}>
+                  All
+                </Chip>
+                {allSections.map((s) => (
+                  <Chip key={s} size="sm" className={CHIP} selected={section === s} onClick={() => setSelectedSection(s)}>
+                    {s}
+                  </Chip>
+                ))}
+              </div>
+            )}
+
+            {anyRated && (
+              <div role="group" aria-label="Score" className="flex flex-wrap items-center gap-1.5">
+                <Kicker as="span" size="sm" tone="muted" className="mr-1">
+                  Score
+                </Kicker>
+                <Chip size="sm" className={CHIP} selected={rating === 0} onClick={() => setMinRating(0)}>
+                  Any
+                </Chip>
+                <Chip size="sm" className={CHIP} selected={rating === 4} onClick={() => setMinRating(4)}>
+                  4 and up
+                </Chip>
+                <Chip size="sm" className={CHIP} selected={rating === 5} onClick={() => setMinRating(5)}>
+                  5
+                </Chip>
+              </div>
+            )}
+
+            {allTags.length > 0 && (
+              <Field
+                as="select"
+                dense
+                hideLabel
+                label="Filed under"
+                className="w-full sm:w-56"
+                value={tag}
+                onChange={(e: any) => setSelectedTag(e.target.value)}
+              >
+                <option value="all">Filed under: any tag</option>
+                {allTags.map((t) => (
+                  <option key={t} value={t}>
+                    {t} ({tagCount.get(t)})
+                  </option>
+                ))}
+              </Field>
+            )}
+          </div>
+
+          {filtering && (
+            <p role="status" className="flex flex-wrap items-center gap-x-4 gap-y-1 t-meta text-muted">
+              <span>
+                {filteredEntries.length} of {entries.length} {plural(entries.length, 'entry', 'entries')} {plural(filteredEntries.length, 'matches', 'match')}.
+              </span>
+              <Button variant="plain" size="sm" onClick={clearFilters}>
+                Clear the filters
+              </Button>
+            </p>
+          )}
+
+          {filteredEntries.length === 0 ? (
+            <EmptyState compact label="No match" title="No entry matches these filters.">
+              <p>Change the search or clear the filters to see every entry.</p>
+            </EmptyState>
+          ) : (
+            <div ref={wireRef} className="scroll-mt-[calc(var(--hub-chrome)+1rem)] space-y-6">
+              {groups.map((group, groupIndex) => (
+                <section key={group.key || 'undated'} aria-label={monthName(group.key)}>
+                  <h2 className="flex items-baseline justify-between gap-4 border-t border-rule-gold pt-2.5 pb-2">
+                    <span className="flex items-baseline gap-3">
+                      <span className="t-label-xl text-ink">{monthName(group.key)}</span>
+                      {groupIndex === 0 && continuedKey === group.key && <span className="t-label-sm text-faint">Continued</span>}
+                    </span>
+                    <span className="t-label text-muted tabular-nums">
+                      <span className="text-gold">{monthTotals.get(group.key)}</span> {plural(monthTotals.get(group.key) || 0, 'entry', 'entries')}
+                    </span>
+                  </h2>
+                  <ul className="border-t border-rule">
+                    {group.entries.map((entry) => (
+                      <EntryRow
+                        key={entry.id}
+                        entry={entry}
+                        lead={showLead && entry === pageEntries[0]}
+                        artColumn={pageHasArt}
+                        onOpen={(e) => setExpandedEntryId(e.id)}
+                        onDraft={onSelectJournalForAI}
+                      />
+                    ))}
+                  </ul>
+                </section>
+              ))}
+
+              {/* The pager. One page holds 15 entries. */}
+              <nav aria-label="Pages of the journal" className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-rule-strong pt-3">
+                <p className="t-meta text-muted tabular-nums">
+                  {first + 1} to {first + pageEntries.length} of {filteredEntries.length}
+                  {filtering ? ' that match' : ''}
+                </p>
+                {pageCount > 1 && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="plain"
+                      size="sm"
+                      icon={<ChevronLeft aria-hidden className="w-4 h-4" />}
+                      disabled={currentPage === 1}
+                      onClick={() => goToPage(currentPage - 1)}
+                    >
+                      Newer
+                    </Button>
+                    <span className="t-label text-ink tabular-nums px-1" aria-current="page">
+                      Page {currentPage} of {pageCount}
+                    </span>
+                    <Button
+                      variant="plain"
+                      size="sm"
+                      iconRight={<ChevronRight aria-hidden className="w-4 h-4" />}
+                      disabled={currentPage === pageCount}
+                      onClick={() => goToPage(currentPage + 1)}
+                    >
+                      Older
+                    </Button>
+                  </div>
+                )}
+              </nav>
+            </div>
+          )}
+        </>
+      )}
+
+      {openEntry && (
+        <EntrySheet
+          entry={openEntry}
+          site={site}
+          selectedTag={tag}
+          onClose={() => setExpandedEntryId(null)}
+          onDraft={(entry) => {
+            setExpandedEntryId(null);
+            onSelectJournalForAI(entry);
+          }}
+          onEdit={(entry) => {
+            setExpandedEntryId(null);
+            onEditJournal(entry);
+          }}
+          onDelete={(id) => {
+            setExpandedEntryId(null);
+            onDeleteJournal(id);
+          }}
+          onPickTag={(picked) => {
+            setSelectedTag(tag === picked ? 'all' : picked);
+            setExpandedEntryId(null);
+          }}
+        />
+      )}
     </div>
   );
-};
-
+}

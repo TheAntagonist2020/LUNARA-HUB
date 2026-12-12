@@ -1,88 +1,502 @@
 @import "tailwindcss";
 
-@layer base {
-  body {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    background-color: #050505;
-    color: #e5e5e5;
+/* ══════════════════════════════════════════════════════════════════════════
+   LUNARA FILM Hub: token layer.
+   The Hub is the projection booth of the public site. Same house: navy
+   ground, gold, square corners, serif title cards, Bebas labels.
+   Fonts are free faces, self-hosted through npm (see src/main.tsx).
+   The site's licensed faces must never be added to this public repo.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+@theme {
+  /* ── Colour ────────────────────────────────────────────────────────────
+     The default Tailwind palette is switched off. Only the names below
+     make a class. `text-red-500` and friends produce nothing on purpose. */
+  --color-*: initial;
+
+  /* The house palette. Use these names in new code. */
+  --color-ground: #0a1520;      /* page ground */
+  --color-surface: #0f1d2e;     /* one step up: panels, sheets, the header */
+  --color-raised: #16283d;      /* hover and selected fills on a surface */
+  --color-gold: #c9a961;
+  --color-gold-light: #e0c481;
+  --color-gold-deep: #997a44;
+  --color-ink: #fafbfc;         /* text, and the letter board fill */
+  --color-muted: #a8a8b8;       /* secondary text (7.9:1 on ground) */
+  --color-faint: #7c879b;       /* lowest text tier (5.1:1 on ground) */
+  --color-rule: #fafbfc24;      /* hairline: ink at 14% */
+  --color-rule-strong: #fafbfc47; /* hairline: ink at 28% */
+  --color-rule-gold: #c9a96166; /* hairline: gold at 40% */
+  --color-scrim: #050b12;       /* overlays behind modals and on story art */
+
+  /* State colours. Small signals only, always with a word beside them. */
+  --color-ok: #7fbf9a;
+  --color-warn: #e8a04e;
+  --color-bad: #e58b7b;
+  --color-live: #8fb4d9;
+
+  /* Platform marks. Use inside PlatformIcon only. */
+  --color-brand-x: #6cb4ee;
+  --color-brand-instagram: #e07aa6;
+  --color-brand-letterboxd: #5fcf85;
+  --color-brand-tiktok: #62d6d0;
+  --color-brand-threads: #b3a4ec;
+  --color-brand-youtube: #f0625a;
+
+  --color-white: #fafbfc;
+  --color-black: #050b12;
+
+  /* Re-maps of the old scales, so old classes follow the house at once.
+     Do not use these names in new code. Replace them when you touch a file. */
+  --color-zinc-50: #fafbfc;
+  --color-zinc-100: #f1f3f6;
+  --color-zinc-200: #e1e5eb;
+  --color-zinc-300: #c6cad3;
+  --color-zinc-400: #a8a8b8;
+  --color-zinc-500: #8c95a6;
+  --color-zinc-600: #7c879b;
+  --color-zinc-700: #33475f;
+  --color-zinc-800: #22334a;
+  --color-zinc-900: #0f1d2e;
+  --color-zinc-950: #0a1520;
+
+  --color-amber-50: #fbf7ec;
+  --color-amber-100: #f6edd6;
+  --color-amber-200: #eedcab;
+  --color-amber-300: #e7d096;
+  --color-amber-400: #e0c481;
+  --color-amber-500: #c9a961;
+  --color-amber-600: #b3924f;
+  --color-amber-700: #997a44;
+  --color-amber-800: #6e5730;
+  --color-amber-900: #473920;
+  --color-amber-950: #2a2314;
+
+  --color-emerald-50: #eef7f1;
+  --color-emerald-100: #dceee3;
+  --color-emerald-200: #c2e2cf;
+  --color-emerald-300: #a3d2b7;
+  --color-emerald-400: #7fbf9a;
+  --color-emerald-500: #63ab83;
+  --color-emerald-600: #4d916b;
+  --color-emerald-700: #3d7456;
+  --color-emerald-800: #2c5640;
+  --color-emerald-900: #1f3c2e;
+  --color-emerald-950: #14291f;
+
+  --color-rose-50: #fcf1ef;
+  --color-rose-100: #f9e1dc;
+  --color-rose-200: #f4c8bf;
+  --color-rose-300: #eeaa9d;
+  --color-rose-400: #e58b7b;
+  --color-rose-500: #d46f5e;
+  --color-rose-600: #b75646;
+  --color-rose-700: #934336;
+  --color-rose-800: #6c3229;
+  --color-rose-900: #4a231d;
+  --color-rose-950: #2e1714;
+
+  --color-sky-50: #f0f5fa;
+  --color-sky-100: #dfeaf5;
+  --color-sky-200: #c5d9ec;
+  --color-sky-300: #a9c7e4;
+  --color-sky-400: #8fb4d9;
+  --color-sky-500: #7fa3c7;
+  --color-sky-600: #5f84ab;
+  --color-sky-700: #45678c;
+  --color-sky-800: #33506f;
+  --color-sky-900: #233a53;
+  --color-sky-950: #172840;
+
+  /* Purple was decoration. It now lands on the same steel blue as sky. */
+  --color-purple-50: #f0f5fa;
+  --color-purple-100: #dfeaf5;
+  --color-purple-200: #c5d9ec;
+  --color-purple-300: #a9c7e4;
+  --color-purple-400: #8fb4d9;
+  --color-purple-500: #7fa3c7;
+  --color-purple-600: #5f84ab;
+  --color-purple-700: #45678c;
+  --color-purple-800: #33506f;
+  --color-purple-900: #233a53;
+  --color-purple-950: #172840;
+
+  /* Pink and teal were platform marks only. Muted, still recognisable. */
+  --color-pink-300: #edabc6;
+  --color-pink-400: #e58fb3;
+  --color-pink-500: #e07aa6;
+  --color-pink-600: #c25f8a;
+  --color-teal-300: #8fe0da;
+  --color-teal-400: #76dbd5;
+  --color-teal-500: #62d6d0;
+  --color-teal-600: #45b3ad;
+
+  /* ── Geometry: square corners. Only `rounded-full` keeps a radius. ───── */
+  --radius-xs: 0;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --radius-3xl: 0;
+  --radius-4xl: 0;
+
+  /* ── Type: one face, one job ───────────────────────────────────────────
+     display = titles, headlines, numerals     (Instrument Serif, OFL)
+     text    = reading and UI copy             (Newsreader, OFL)
+     label   = labels, tabs, heads, buttons    (Bebas Neue, OFL)
+     mono    = code only: env keys, URLs, JSON (JetBrains Mono, OFL)
+     `font-serif` and `font-sans` are kept as aliases for old classes. */
+  --font-display: "Instrument Serif", "Newsreader Variable", Georgia, "Times New Roman", serif;
+  --font-text: "Newsreader Variable", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-label: "Bebas Neue", "Oswald", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-serif: "Instrument Serif", "Newsreader Variable", Georgia, "Times New Roman", serif;
+  --font-sans: "Newsreader Variable", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+
+  /* Type scale. 12px is the floor. Nothing smaller exists. */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.35;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.45;
+  --text-base: 1rem;
+  --text-base--line-height: 1.55;
+
+  --tracking-label: 0.1em;
+  --tracking-label-wide: 0.14em;
+
+  /* ── Spacing rhythm ────────────────────────────────────────────────────
+     gutter  = page side padding           (px-gutter)
+     section = between sections of a screen (space-y-section, mt-section)
+     stack   = between groups in a section  (space-y-stack, gap-stack)
+               (never name a spacing token "block": it breaks inline-block)
+     row     = padding of one ruled row     (py-row)
+     chrome  = masthead height              (top-chrome, scroll-mt-chrome)
+     tabbar  = phone tab bar height         (pb-tabbar) */
+  --spacing-gutter: var(--hub-gutter);
+  --spacing-section: 2.5rem;
+  --spacing-stack: 1.25rem;
+  --spacing-row: 0.625rem;
+  --spacing-chrome: var(--hub-chrome);
+  --spacing-tabbar: var(--hub-tabbar);
+
+  /* One functional shadow: lifts a sheet or the top card. No glows. */
+  --shadow-lift: 0 18px 40px -18px rgb(2 6 12 / 0.9);
+
+  /* ── Motion: opacity and transform only ────────────────────────────── */
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --animate-fade-in: hub-fade-in 180ms ease-out both;
+  --animate-rise: hub-rise 240ms var(--ease-out-quart) both;
+  --animate-scale-in: hub-scale-in 200ms var(--ease-out-quart) both;
+  --animate-sheet-up: hub-sheet-up 260ms var(--ease-out-quart) both;
+  /* Old names, used by screens that predate the tokens. */
+  --animate-fadeIn: hub-rise 240ms var(--ease-out-quart) both;
+  --animate-scaleUp: hub-scale-in 200ms var(--ease-out-quart) both;
+
+  @keyframes hub-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
   }
-  
-  h1, h2, h3, h4, .font-serif {
-    font-family: 'Cormorant Garamond', Georgia, serif;
+  @keyframes hub-rise {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
   }
-
-  code, pre, .font-mono {
-    font-family: 'JetBrains Mono', monospace;
+  @keyframes hub-scale-in {
+    from { opacity: 0; transform: scale(0.98); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes hub-sheet-up {
+    from { opacity: 0; transform: translateY(24px); }
+    to { opacity: 1; transform: translateY(0); }
   }
 }
 
-/* Custom Sophisticated Dark Styles */
-.gold-text {
-  color: #D4AF37;
-}
-
-.gold-border {
-  border-color: rgba(212, 175, 55, 0.3);
-}
-
-.gold-border-hover:hover {
-  border-color: #D4AF37;
-}
-
-.gold-bg {
-  background-color: #D4AF37;
-}
-
-.gold-bg-subtle {
-  background-color: rgba(212, 175, 55, 0.1);
-}
-
-.card-dark {
-  background-color: #0a0a0a;
-  border: 1px solid #1f1f22;
-}
-
-.card-dark-hover {
-  transition: all 0.2s ease-in-out;
-}
-
-.card-dark-hover:hover {
-  border-color: rgba(212, 175, 55, 0.5);
-  box-shadow: 0 4px 20px -5px rgba(212, 175, 55, 0.08);
-}
-
-
-/* ── Newsreel ─────────────────────────────────────────────────────────────── */
-
-/* The deck fills the screen between the header and the phone tab bar. */
-.newsreel-stage {
-  height: calc(100dvh - 10.25rem - env(safe-area-inset-bottom));
-  min-height: 470px;
+/* ── Shell measures ──────────────────────────────────────────────────────
+   --hub-chrome is the height of the sticky masthead. Header.tsx sets its
+   own height from it, so the two cannot drift. --hub-tabbar is the phone
+   tab bar (0 from 768px). Use both in any full-height calc. */
+:root {
+  --hub-gutter: clamp(1rem, 3vw, 2.5rem);
+  --hub-measure: 85rem; /* 1360px, the site's measure */
+  --hub-chrome: 3.5rem; /* phone: one row */
+  --hub-tabbar: calc(3.5rem + env(safe-area-inset-bottom, 0px));
+  color-scheme: dark;
 }
 @media (min-width: 768px) {
-  .newsreel-stage {
-    height: calc(100dvh - 11.5rem); /* tablets: header stacks brand over tabs */
-    min-height: 620px;
-    max-height: 940px;
+  :root {
+    --hub-chrome: 6rem; /* tablet: brand row over tab row */
+    --hub-tabbar: 0px;
   }
 }
 @media (min-width: 1280px) {
-  .newsreel-stage {
-    height: calc(100dvh - 9.5rem); /* single-row header */
+  :root {
+    --hub-chrome: 3.75rem; /* desktop: one row */
   }
 }
 
-/* Static film grain over card art — a hair of texture, no animation cost. */
-.film-grain {
-  pointer-events: none;
-  opacity: 0.12;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+@layer base {
+  html {
+    background-color: var(--color-ground);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  body {
+    background-color: var(--color-ground);
+    color: var(--color-ink);
+    font-family: var(--font-text);
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    font-optical-sizing: auto;
+    font-variant-numeric: lining-nums;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  ::selection {
+    background-color: color-mix(in srgb, var(--color-gold) 38%, transparent);
+    color: var(--color-ink);
+  }
+  /* Focus: a light-gold outline with an offset. Navy on the light surfaces. */
+  :focus-visible {
+    outline: 2px solid var(--color-gold-light);
+    outline-offset: 2px;
+  }
+  .on-light :focus-visible,
+  .on-light:focus-visible {
+    outline-color: var(--color-ground);
+  }
+  .on-light {
+    color-scheme: light;
+  }
+  button,
+  [role="button"],
+  [role="tab"],
+  summary,
+  select,
+  label[for] {
+    cursor: pointer;
+  }
+  button:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+  /* The display and label faces have one weight. Never fake a bold. */
+  .font-display,
+  .font-serif,
+  .font-label {
+    font-synthesis-weight: none;
+  }
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-zinc-700);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-gold-deep);
+  }
 }
 
-.scrollbar-none {
-  scrollbar-width: none;
+/* ── Type roles ──────────────────────────────────────────────────────────
+   One class sets face, size, leading and tracking for a job. Add a colour
+   class beside it. A size utility after it (text-lg) still wins. */
+@utility t-label {
+  font-family: var(--font-label);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.15;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  font-synthesis-weight: none;
 }
-.scrollbar-none::-webkit-scrollbar {
-  display: none;
+@utility t-label-sm {
+  font-family: var(--font-label);
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.15;
+  letter-spacing: var(--tracking-label-wide);
+  text-transform: uppercase;
+  font-synthesis-weight: none;
+}
+@utility t-label-lg {
+  font-family: var(--font-label);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  font-synthesis-weight: none;
+}
+@utility t-label-xl {
+  font-family: var(--font-label);
+  font-size: 1.25rem;
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-synthesis-weight: none;
+}
+@utility t-display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  font-synthesis-weight: none;
+}
+@utility t-title {
+  font-family: var(--font-display);
+  font-size: clamp(2.25rem, 1.5rem + 2.6vw, 3.75rem);
+  font-weight: 400;
+  line-height: 0.95;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
+}
+@utility t-headline {
+  font-family: var(--font-display);
+  font-size: clamp(1.625rem, 1.3rem + 1vw, 2.125rem);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.01em;
+  font-synthesis-weight: none;
+}
+@utility t-subhead {
+  font-family: var(--font-display);
+  font-size: 1.375rem;
+  font-weight: 400;
+  line-height: 1.1;
+  font-synthesis-weight: none;
+}
+@utility t-numeral {
+  font-family: var(--font-display);
+  font-size: 2.5rem;
+  font-weight: 400;
+  line-height: 0.9;
+  letter-spacing: -0.02em;
+  font-variant-numeric: lining-nums tabular-nums;
+  font-synthesis-weight: none;
+}
+@utility t-body {
+  font-family: var(--font-text);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+@utility t-meta {
+  font-family: var(--font-text);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+@utility t-read {
+  font-family: var(--font-text);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+}
+@utility t-code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+/* The page column. Header, main and footer share it: one hang line. */
+@utility hub-container {
+  width: 100%;
+  max-width: calc(var(--hub-measure) + 2 * var(--hub-gutter));
+  margin-inline: auto;
+  padding-inline: var(--hub-gutter);
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* ── Newsreel stage ──────────────────────────────────────────────────────
+   The deck column fills the screen between the masthead and the phone tab
+   bar. The Newsreel sets --reel-pad for its own top and bottom padding,
+   and may set --reel-min and --reel-max. */
+.newsreel-stage {
+  height: calc(100dvh - var(--hub-chrome) - var(--hub-tabbar) - var(--reel-pad, 2.25rem));
+  min-height: var(--reel-min, 470px);
+  max-height: var(--reel-max, none);
+}
+@media (min-width: 768px) {
+  .newsreel-stage {
+    height: calc(100dvh - var(--hub-chrome) - var(--reel-pad, 5.5rem));
+    min-height: var(--reel-min, 620px);
+    max-height: var(--reel-max, 940px);
+  }
+}
+
+/* ── Guards ──────────────────────────────────────────────────────────────
+   These rules sit outside the layers, so they beat every utility. They
+   hold the house rules while old classes are still in the screens.
+   Do not lean on them in new code: write the right class instead. */
+
+/* Square corners everywhere. A circle needs `rounded-full`, and a reason:
+   a status dot, a round swipe control, an avatar. */
+*,
+::before,
+::after,
+::file-selector-button,
+::-webkit-scrollbar-thumb {
+  border-radius: 0;
+}
+.rounded-full {
+  border-radius: 9999px;
+}
+
+/* 12px floor for the old pixel sizes. */
+.text-\[8px\],
+.text-\[9px\],
+.text-\[10px\],
+.text-\[11px\] {
+  font-size: 0.75rem;
+}
+
+/* The old black and old gold literals, in their plain forms only. Forms
+   with an opacity or a variant (bg-[#050505]/80, hover:…) are not covered.
+   These sit in the utilities layer, so a hover class still wins.
+   Replace every literal with a token when you rebuild a screen. */
+@layer utilities {
+  .bg-\[\#050505\],
+  .bg-\[\#020202\] {
+    background-color: var(--color-ground);
+  }
+  .bg-\[\#0a0a0a\],
+  .bg-\[\#0b0b0d\] {
+    background-color: var(--color-surface);
+  }
+  .text-\[\#D4AF37\] {
+    color: var(--color-gold);
+  }
+  .bg-\[\#D4AF37\] {
+    background-color: var(--color-gold);
+  }
+  .border-\[\#D4AF37\] {
+    border-color: var(--color-gold);
+  }
+}
+
+/* Motion off when the system asks for it. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

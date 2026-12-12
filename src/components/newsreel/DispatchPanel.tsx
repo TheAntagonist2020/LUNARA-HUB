@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CircleAlert, Copy, LoaderCircle, Send, Zap } from 'lucide-react';
+import { Check, Copy, Send } from 'lucide-react';
 import { HotTake, NewsStory } from '../../types';
+import { useHubHealth } from '../../data/hub';
+import { Button, Chip, Field, Kicker, StatusLine, Tag, cx } from '../ui';
 import { composePost, loadJson, saveJson, xLength } from './wire';
 
 export interface DispatchIntegrations {
@@ -50,7 +52,41 @@ const BUFFER_MODES: Array<{ id: 'queue' | 'next' | 'draft'; label: string }> = [
   { id: 'draft', label: 'Draft' },
 ];
 
-export const DispatchPanel: React.FC<DispatchPanelProps> = ({ story, take, integrations }) => {
+// The state of one service, in words. `armed` comes from GET /api/health.
+function ServiceState({ armed, envKey, note, unreachable }: { armed: boolean | null; envKey: string; note?: string; unreachable: string | null }) {
+  if (armed === null) {
+    return unreachable ? (
+      <StatusLine size="sm" tone="error" word="No answer" detail={unreachable} />
+    ) : (
+      <StatusLine size="sm" tone="busy" word="Checking" detail="Reading the connection state." />
+    );
+  }
+  if (armed) return <StatusLine size="sm" tone="ok" word="Ready" />;
+  return (
+    <StatusLine
+      size="sm"
+      tone="warn"
+      word="Not set"
+      detail={
+        <>
+          Add <code className="text-xs">{envKey}</code>
+          {note ? ` ${note}` : ''} to <code className="text-xs">.env</code>
+        </>
+      }
+    />
+  );
+}
+
+// The result of a send, in words.
+function SendResult({ status }: { status: SendState }) {
+  if (status.state !== 'done' && status.state !== 'error') return null;
+  const ok = status.state === 'done';
+  return <StatusLine tone={ok ? 'ok' : 'error'} word={ok ? 'Done' : 'Problem'} detail={status.message} live />;
+}
+
+// The post copy and the two ways out of the Hub: Typefully and Buffer.
+export function DispatchPanel({ story, take, integrations }: DispatchPanelProps) {
+  const { error: healthError } = useHubHealth();
   const [text, setText] = useState(() => composePost(story, take));
   const edited = useRef(false);
   const officialArt = story.image?.official ? story.image : null;
@@ -153,177 +189,171 @@ export const DispatchPanel: React.FC<DispatchPanelProps> = ({ story, take, integ
   };
 
   const usableChannels = (channels || []).filter((c) => c.usable);
+  const overX = counts.x > 280;
+  const overBluesky = counts.real > 300;
+  const typefullyArmed = integrations ? integrations.typefully : null;
+  const bufferArmed = integrations ? integrations.buffer : null;
 
   return (
     <div className="space-y-4">
-      <div className="relative">
-        <textarea
+      <div>
+        <Field
+          as="textarea"
+          label="Post copy"
+          rows={6}
           value={text}
-          onChange={(e) => {
+          onChange={(e: any) => {
             edited.current = true;
             setText(e.target.value);
           }}
-          rows={6}
-          aria-label="Social post copy"
-          className="w-full resize-y rounded-xl bg-[#050505] border border-zinc-800 focus:border-[#D4AF37]/70 focus:outline-none p-3.5 text-[13px] leading-relaxed text-zinc-100 placeholder:text-zinc-600"
+          counter={
+            <>
+              <span className={overX ? 'text-warn' : undefined}>
+                X {counts.x}/280{overX && ' · too long'}
+              </span>
+              <span aria-hidden> · </span>
+              <span className={overBluesky ? 'text-warn' : undefined}>
+                Bluesky {counts.real}/300{overBluesky && ' · too long'}
+              </span>
+            </>
+          }
         />
-        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-[0.16em]">
-          <span className={counts.x > 280 ? 'text-amber-400' : 'text-zinc-500'}>
-            X {counts.x}/280 <span className="text-zinc-700">·</span>{' '}
-            <span className={counts.real > 300 ? 'text-amber-400' : ''}>Bluesky {counts.real}/300</span>
-          </span>
-          <button onClick={copy} className="flex items-center gap-1 text-zinc-400 hover:text-[#D4AF37] transition-colors">
-            {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+
+        {/* The art line. Only official art can go on a post. */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          {officialArt ? (
+            <label className="flex items-center gap-3 min-h-11 min-w-0 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={attachArt}
+                onChange={(e) => setAttachArt(e.target.checked)}
+                className="accent-gold w-5 h-5 shrink-0"
+              />
+              <img src={officialArt.url} alt="" referrerPolicy="no-referrer" className="w-16 aspect-video object-cover shrink-0 bg-ground" />
+              <span className="t-meta text-ink min-w-0">
+                Attach official art <span className="text-muted">· {officialArt.credit} · vault backup included</span>
+              </span>
+            </label>
+          ) : (
+            <p className="flex-1 min-w-[14rem] t-meta text-muted">
+              {story.image && (
+                <Tag className="mr-2 align-[1px]">Outlet photo</Tag>
+              )}
+              Outlet photos stay with the outlet — the link preview does the visual work on this one.
+            </p>
+          )}
+          <Button
+            variant="plain"
+            size="sm"
+            className="shrink-0"
+            onClick={copy}
+            icon={copied ? <Check aria-hidden className="w-4 h-4" /> : <Copy aria-hidden className="w-4 h-4" />}
+          >
             {copied ? 'Copied' : 'Copy'}
-          </button>
+          </Button>
         </div>
       </div>
-
-      {officialArt ? (
-        <label className="flex items-center gap-3 p-2.5 rounded-xl border border-zinc-800 bg-[#050505] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={attachArt}
-            onChange={(e) => setAttachArt(e.target.checked)}
-            className="accent-[#D4AF37] w-4 h-4"
-          />
-          <img
-            src={officialArt.url}
-            alt=""
-            referrerPolicy="no-referrer"
-            className="w-14 h-9 rounded object-cover border border-zinc-800"
-          />
-          <span className="text-[11px] text-zinc-300 leading-snug">
-            Attach official art <span className="text-zinc-500">· {officialArt.credit} · vault backup included</span>
-          </span>
-        </label>
-      ) : (
-        <p className="text-[11px] text-zinc-500 leading-relaxed">
-          Outlet photos stay with the outlet — the link preview does the visual work on this one.
-        </p>
-      )}
 
       {/* Typefully */}
-      <div className="rounded-xl border border-zinc-800 bg-[#050505] p-3.5 space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] font-mono uppercase tracking-[0.22em] text-sky-300 flex items-center gap-1.5">
-            <Zap className="w-3.5 h-3.5" /> Typefully
-          </span>
-          {integrations && !integrations.typefully && (
-            <span className="text-[10px] font-mono text-zinc-500">Add TYPEFULLY_API_KEY (v2) to .env</span>
-          )}
+      <section className="border-t border-rule pt-3 space-y-3">
+        <div className="flex flex-col gap-1.5 @md:flex-row @md:items-center @md:justify-between @md:gap-4">
+          <Kicker as="h4" tone="ink" size="lg">
+            Typefully
+          </Kicker>
+          <ServiceState armed={typefullyArmed} envKey="TYPEFULLY_API_KEY" note="(v2)" unreachable={healthError} />
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <button
-            disabled={!integrations?.typefully || typefully.state === 'sending'}
-            onClick={() => sendTypefully(false)}
-            className="py-2.5 rounded-lg border border-sky-500/40 text-sky-200 text-[11px] font-semibold uppercase tracking-[0.14em] hover:bg-sky-500/10 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
-          >
+          <Button variant="plain" disabled={!integrations?.typefully || typefully.state === 'sending'} onClick={() => sendTypefully(false)}>
             Save draft
-          </button>
-          <button
+          </Button>
+          <Button
             disabled={!integrations?.typefully || typefully.state === 'sending'}
+            loading={typefully.state === 'sending'}
             onClick={() => sendTypefully(true)}
-            className="py-2.5 rounded-lg bg-sky-500/90 text-black text-[11px] font-bold uppercase tracking-[0.14em] hover:bg-sky-400 disabled:opacity-35 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5"
+            icon={<Send aria-hidden className="w-4 h-4" />}
           >
-            {typefully.state === 'sending' ? <LoaderCircle className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
             Next free slot
-          </button>
+          </Button>
         </div>
-        <StatusLine status={typefully} />
-      </div>
+        <SendResult status={typefully} />
+      </section>
 
       {/* Buffer */}
-      <div className="rounded-xl border border-zinc-800 bg-[#050505] p-3.5 space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] font-mono uppercase tracking-[0.22em] text-zinc-200 flex items-center gap-1.5">
-            <span className="w-3.5 h-3.5 rounded-sm bg-zinc-200 text-black text-[8px] font-black flex items-center justify-center">B</span>
+      <section className="border-t border-rule pt-3 space-y-3">
+        <div className="flex flex-col gap-1.5 @md:flex-row @md:items-center @md:justify-between @md:gap-4">
+          <Kicker as="h4" tone="ink" size="lg">
             Buffer
-          </span>
-          {integrations && !integrations.buffer && (
-            <span className="text-[10px] font-mono text-zinc-500">Add BUFFER_API_KEY to .env</span>
-          )}
+          </Kicker>
+          <ServiceState armed={bufferArmed} envKey="BUFFER_API_KEY" unreachable={healthError} />
         </div>
 
         {integrations?.buffer && (
           <>
-            {channelsError && <p className="text-[11px] text-amber-300/90">{channelsError}</p>}
-            {!channels && !channelsError && (
-              <p className="text-[11px] text-zinc-500 flex items-center gap-1.5">
-                <LoaderCircle className="w-3 h-3 animate-spin" /> Loading channels…
-              </p>
-            )}
+            {channelsError && <StatusLine tone="error" word="Failed" detail={channelsError} />}
+            {!channels && !channelsError && <StatusLine tone="busy" word="Loading" detail="Loading channels…" />}
             {channels && usableChannels.length === 0 && (
-              <p className="text-[11px] text-zinc-500">
+              <p className="t-meta text-muted">
                 No text-friendly channels connected (X, Threads, Bluesky, Mastodon, LinkedIn, Facebook).
               </p>
             )}
             {usableChannels.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
+              <div role="group" aria-label="Buffer channels" className="flex flex-wrap gap-1.5">
                 {usableChannels.map((c) => {
                   const on = selected.includes(c.id);
                   return (
-                    <button
+                    <Chip
                       key={c.id}
+                      selected={on}
                       onClick={() => setSelected((prev) => (on ? prev.filter((id) => id !== c.id) : [...prev, c.id]))}
-                      aria-pressed={on}
-                      className={`flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full border text-[11px] transition-all ${
-                        on ? 'border-[#D4AF37]/70 bg-[#D4AF37]/10 text-zinc-100' : 'border-zinc-800 text-zinc-500'
-                      }`}
                       title={c.queuePaused ? 'Queue paused in Buffer' : `${c.service} · ${c.handle}`}
+                      icon={
+                        c.avatar ? (
+                          <img src={c.avatar} alt="" referrerPolicy="no-referrer" className="w-5 h-5 rounded-full" />
+                        ) : (
+                          <span aria-hidden className={cx('w-5 h-5 rounded-full', on ? 'bg-ground/25' : 'bg-raised')} />
+                        )
+                      }
                     >
-                      {c.avatar ? (
-                        <img src={c.avatar} alt="" referrerPolicy="no-referrer" className="w-5 h-5 rounded-full" />
-                      ) : (
-                        <span className="w-5 h-5 rounded-full bg-zinc-800" />
-                      )}
-                      {c.name}
-                      <span className="text-[9px] uppercase text-zinc-500">{c.service}</span>
-                    </button>
+                      {c.name} <span className="opacity-70">· {c.service}</span>
+                    </Chip>
                   );
                 })}
               </div>
             )}
-            <div className="flex items-center gap-2">
-              <div role="radiogroup" aria-label="Buffer scheduling" className="flex rounded-lg border border-zinc-800 p-0.5 text-[10px] font-mono uppercase tracking-[0.12em]">
+            <div className="flex flex-wrap items-center gap-2">
+              <div role="radiogroup" aria-label="Buffer scheduling" className="flex gap-1.5">
                 {BUFFER_MODES.map((m) => (
-                  <button
+                  <Chip
                     key={m.id}
                     role="radio"
+                    aria-pressed={undefined}
                     aria-checked={bufferMode === m.id}
+                    selected={bufferMode === m.id}
                     onClick={() => setBufferMode(m.id)}
-                    className={`px-2.5 py-1.5 rounded-md transition-all ${
-                      bufferMode === m.id ? 'bg-zinc-100 text-black' : 'text-zinc-500 hover:text-zinc-200'
-                    }`}
                   >
                     {m.label}
-                  </button>
+                  </Chip>
                 ))}
               </div>
-              <button
+              <Button
+                className="flex-1 min-w-[8rem]"
                 disabled={!selected.length || buffer.state === 'sending'}
+                loading={buffer.state === 'sending'}
                 onClick={sendBuffer}
-                className="flex-1 py-2 rounded-lg bg-zinc-100 text-black text-[11px] font-bold uppercase tracking-[0.14em] hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5"
+                icon={<Send aria-hidden className="w-4 h-4" />}
               >
-                {buffer.state === 'sending' ? <LoaderCircle className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                 Send · {selected.length}
-              </button>
+              </Button>
             </div>
           </>
         )}
-        <StatusLine status={buffer} />
-      </div>
+        {!integrations?.buffer && (
+          <Button block disabled icon={<Send aria-hidden className="w-4 h-4" />}>
+            Send
+          </Button>
+        )}
+        <SendResult status={buffer} />
+      </section>
     </div>
   );
-};
-
-const StatusLine: React.FC<{ status: SendState }> = ({ status }) => {
-  if (status.state !== 'done' && status.state !== 'error') return null;
-  const ok = status.state === 'done';
-  return (
-    <p className={`text-[11px] leading-snug flex items-start gap-1.5 ${ok ? 'text-emerald-300' : 'text-amber-300'}`}>
-      {ok ? <Check className="w-3.5 h-3.5 shrink-0 mt-px" /> : <CircleAlert className="w-3.5 h-3.5 shrink-0 mt-px" />}
-      <span>{status.message}</span>
-    </p>
-  );
-};
+}

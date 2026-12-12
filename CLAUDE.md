@@ -12,6 +12,40 @@ must never cache — live state only). Server binds 0.0.0.0 and prints its LAN
 URL for phone access; remote access is Tailscale (free tier), never a public
 tunnel — see README "On your phone".
 
+## Design system
+
+The Hub is the projection booth of the site. Same house as lunarafilm.com:
+navy ground, gold, square corners, serif title cards, Bebas Neue labels.
+
+- Tokens: `src/index.css` (Tailwind 4 `@theme`). The default palette is off.
+  Use `ground`, `surface`, `raised`, `gold`, `gold-light`, `gold-deep`, `ink`,
+  `muted`, `faint`, `rule`. State colours `ok`, `warn`, `bad`, `live` are
+  small signals and always have a word. Never write a hex colour in a class.
+- Fonts: free faces from npm, imported once in `src/main.tsx`. Bebas Neue
+  (`font-label`), Instrument Serif (`font-display`), Newsreader (`font-text`),
+  JetBrains Mono (`font-mono`, code only). No font CDN. The site's licensed
+  faces must never be committed, bundled or linked here: the repo is public.
+- Type roles: `t-label`, `t-title`, `t-headline`, `t-subhead`, `t-numeral`,
+  `t-read`, `t-body`, `t-meta`, `t-code`. Nothing is under 12px.
+- Primitives: `src/components/ui/` (README there, one example each). See
+  them at `http://localhost:3000/?specimen`. Build screens from them: a
+  `ScreenTitle`, ruled `Panel`s, `DataTable`s, one `GoldLeaf` and one
+  `LetterBoard` at most. No card inside a card. No glow, grain or gradient
+  text. One gold button per view.
+- Shell: `src/App.tsx` (lazy tabs, error boundaries, sample banner, footer)
+  and `src/components/Header.tsx` (masthead, six tabs, phone tab bar). Tab
+  ids and storage keys are fixed: `newsreel`, `command`, `planner`,
+  `journal`, `analytics`, `copilot`; `lunara_tab`, `lunara_posts`,
+  `lunara_journal`, `lunara_activities`.
+- `--hub-chrome` is the masthead height and `--hub-tabbar` is the phone tab
+  bar height. Use them in any full-height layout.
+- Shared state: `src/data/hub.tsx` (`useHub`, `useHubHealth`,
+  `useSampleData`). The shell fetches `/api/health` once for every screen.
+- Name: "LUNARA FILM" or "Lunara Film" in visible copy. Never "Lunara" alone.
+- The repo has no `@types/react`. Write components as plain functions with a
+  typed props argument, so `tsc` checks the props.
+- Never name a spacing token `block`: it breaks the `inline-block` class.
+
 ## Design intent: $0 marginal cost
 
 Everything runs on services Dalton already pays for. Never add a paid API when
@@ -50,8 +84,13 @@ phone in.
 ## Server endpoints (server.ts)
 
 - `POST /api/ai/generate-social`, `/api/ai/polish-copy` (legacy `/api/gemini/*`
-  aliases kept) — provider chain, returns `provider` used
-- `GET /api/wordpress/journal` — public REST pull of published posts
+  aliases kept) — provider chain, returns `provider` used. Template output
+  has `engagementScore: null` and `engagementAdvice: null`, and adds no
+  rating or link of its own. A model's score is its own guess: show it as an
+  estimate or not at all
+- `GET /api/wordpress/journal` — public REST pull of published posts. The
+  site feed has no score and no director: each entry has `rating: null` and
+  `director: ""`. Never put a default number there
 - `GET /api/wordpress/drafts` — authenticated list of drafts awaiting review
   (Lunara Dispatch + Claude output; feeds the dashboard's Awaiting Review
   panel). Site news intake is the Dispatch plugin alone — see the playbook's
@@ -109,3 +148,9 @@ phone in.
 - No fake data in the UI: dashboards show real state or honest empty/demo
   labels — never fabricated metrics (the original AI Studio export did this;
   it has been removed and must not return)
+- Bundled sample data (`src/data/mockInitialData.ts`) shows only before the
+  first good sync, under the shell banner "Sample data: not from your site".
+  It has no picture URLs. Sample records are never counted in a total
+- The Planner's "publish" control only marks a post as published in this
+  browser (`handleMarkPostPublished`). Real sends go through Typefully and
+  Buffer
