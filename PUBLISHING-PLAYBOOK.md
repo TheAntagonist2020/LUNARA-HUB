@@ -33,7 +33,7 @@ site's Journal Foundation plugin changes.
 | Trailer URL | `_lunara_trailer_url` | Full YouTube watch URL (official channel) |
 | Trailer label | `_lunara_trailer_label` | e.g. "Film | Special Look" |
 | Trailer credit | `_lunara_trailer_credit` | e.g. "Marvel Studios" |
-| Trailer placement | `_lunara_trailer_placement` | `after_first_paragraph` |
+| Trailer placement | `_lunara_trailer_placement` | `end` (the theme default). Do not send `after_first_paragraph`; use another position only when Dalton asks for it |
 | Deck | `journal_deck` + `_journal_deck: field_lunara_journal_deck` | ACF pair |
 | SEO title/desc | `journal_seo_title` / `journal_seo_description` + `_`-key pairs | ACF pair |
 | Sources | `journal_source_items*` + `_`-key pairs | ACF repeater; at least one required |
